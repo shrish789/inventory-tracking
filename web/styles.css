@@ -269,3 +269,8 @@ dialog.confirm h2 { margin-bottom: 8px; }
 dialog.confirm p { margin: 0 0 16px; color: var(--muted); line-height: 1.5; }
 .btn.danger-solid { background: var(--danger); color: #fff; }
 @media (prefers-color-scheme: dark) { .btn.danger-solid { color: #3a0b08; } }
+
+/* ---------- v15: snappy taps ---------- */
+button, .chip, .cat-option { touch-action: manipulation; }   /* no double-tap-zoom delay */
+.qty button { transition: transform .06s ease; }
+.qty button:active { transform: scale(.9); }

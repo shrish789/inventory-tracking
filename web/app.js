@@ -66,6 +66,7 @@ const view = {
   sort: (savedView.v === 2 && SORTS_LIST.includes(savedView.sort)) ? savedView.sort : 'qty-asc',
 };
 const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
+const inflight = {};  // id -> true while an adjust request for it is on its way
 let editingId = null;
 let loading = false;
 let arranging = false;
@@ -195,9 +196,10 @@ function upsert(item) {
 
 function applyList(body) {
   if (Array.isArray(body.categoryOrder)) saveCategoryOrder(body.categoryOrder);
+  const local = new Map(items.map(i => [i.id, i]));
   items = body.items.map(normalize)
-    // Keep any taps that haven't been sent yet.
-    .map(i => (pending[i.id] ? { ...i, quantity: round(i.quantity + pending[i.id].delta) } : i));
+    // While taps for an item are waiting or being sent, the number on screen is the truth.
+    .map(i => ((pending[i.id] || inflight[i.id]) && local.has(i.id) ? { ...i, quantity: local.get(i.id).quantity } : i));
   persist();
   localStorage.setItem(STORE.synced, String(Date.now()));
 }
@@ -218,7 +220,16 @@ async function refresh(silent = false) {
   }
 }
 
-/* ---------- quantity +/- (batched, optimistic) ---------- */
+/* ---------- quantity +/- (batched, optimistic) ----------
+ * Taps change the number on screen immediately. They are sent to the Sheet in batches,
+ * and only ONE request per item is ever on its way at a time: taps made meanwhile wait
+ * and go in the next request. That keeps the number from jumping back and forth.
+ */
+
+const SEND_AFTER_MS = 700;     // send a batch this long after the last tap
+const RESORT_AFTER_MS = 3000;  // re-sort the list this long after everything settles
+let lastTapAt = 0;
+let resortTimer = null;
 
 function bump(id, delta) {
   const item = items.find(i => i.id === id);
@@ -227,46 +238,73 @@ function bump(id, delta) {
   if (next < 0) return;
   item.quantity = next;
   persist();
-  updateRow(item);   // update in place; re-sort shortly after tapping stops
+  updateQty(item);
+  lastTapAt = Date.now();
 
-  const p = pending[id] || (pending[id] = { delta: 0 });
+  const p = pending[id] || (pending[id] = { delta: 0, timer: null });
   p.delta = round(p.delta + delta);
   clearTimeout(p.timer);
-  p.timer = setTimeout(() => flush(id), 700);
+  p.timer = setTimeout(() => { p.timer = null; flush(id); }, SEND_AFTER_MS);
+  scheduleResort();
 }
 
 async function flush(id) {
   const p = pending[id];
   if (!p) return;
+  if (inflight[id]) {            // a request for this item is still out: send right after it
+    clearTimeout(p.timer);
+    p.timer = null;
+    return;
+  }
   clearTimeout(p.timer);
   delete pending[id];
-  if (p.delta === 0) return;
+  if (p.delta === 0) { scheduleResort(); return; }
+
+  inflight[id] = true;
   try {
     const { item } = await api('adjust', { id, delta: p.delta });
-    const stillPending = pending[id]?.delta || 0;
-    upsert(normalize({ ...item, quantity: round(item.quantity + stillPending) }));
+    // The reply has every tap up to this request; add taps made since then.
+    const waiting = pending[id]?.delta || 0;
+    upsert(normalize({ ...item, quantity: round(item.quantity + waiting) }));
   } catch (err) {
     const item = items.find(i => i.id === id);
     if (item) item.quantity = Math.max(0, round(item.quantity - p.delta));
     toast('Not saved: ' + err.message, true);
+  } finally {
+    delete inflight[id];
   }
   persist();
   const item = items.find(i => i.id === id);
-  if (item) updateRow(item);
+  if (item) updateQty(item);
+  // Taps that arrived while we were waiting and whose timer already ran: send them now.
+  if (pending[id] && !pending[id].timer) flush(id);
   scheduleResort();
 }
 
-/** Redraws one row where it is, so items don't jump while you tap +/−. */
-let resortTimer = null;
-function updateRow(item) {
+/** Updates one row's number and Low badge in place (no redraw, no re-sort). */
+function updateQty(item) {
   const li = $(`#list .item[data-id="${CSS.escape(item.id)}"]`);
-  if (!li || arranging) { render(); return; }
-  li.outerHTML = itemHTML(item, FLAT_SORTS.includes(view.sort));
-  scheduleResort();
+  if (!li || arranging) return;
+  const val = li.querySelector('.qty-val');
+  if (val) {
+    val.firstChild.nodeValue = String(item.quantity);
+    val.classList.toggle('low', isLow(item));
+  }
+  const main = li.querySelector('.item-main');
+  if (main) main.outerHTML = itemMainHTML(item, FLAT_SORTS.includes(view.sort));
+  const visible = items.filter(i => !i.hidden);
+  $('#count-low').textContent = visible.filter(isLow).length || '';
 }
+
+/** Re-sorts only once nothing is being tapped or sent. */
 function scheduleResort() {
   clearTimeout(resortTimer);
-  resortTimer = setTimeout(() => { if (!selecting && !arranging) render(); }, 1500);
+  resortTimer = setTimeout(() => {
+    const busy = Object.keys(pending).length || Object.keys(inflight).length ||
+      Date.now() - lastTapAt < RESORT_AFTER_MS - 50;
+    if (busy) { scheduleResort(); return; }
+    if (!selecting && !arranging) render();
+  }, RESORT_AFTER_MS);
 }
 const flushAll = () => Object.keys(pending).forEach(flush);
 
@@ -309,10 +347,6 @@ function renderSync() {
 }
 
 function itemHTML(i, showCategory) {
-  const meta = [
-    showCategory && i.category ? `<span>${esc(i.category)}</span>` : '',
-    isLow(i) ? '<span class="badge bad">Low</span>' : '',
-  ].filter(Boolean).join('');
   const sel = selecting && selected.has(i.id);
   const right = selecting
     ? `<span class="check${sel ? ' on' : ''}" aria-hidden="true">${sel ? '✓' : ''}</span>`
@@ -324,12 +358,20 @@ function itemHTML(i, showCategory) {
         <button data-act="inc" aria-label="Increase ${esc(i.name)}">+</button>
       </div>`;
   return `<li class="item${sel ? ' selected' : ''}" data-id="${esc(i.id)}">
-    <button class="item-main" data-act="edit">
-      <span class="item-name">${esc(i.name)}</span>
-      ${meta ? `<span class="item-meta">${meta}</span>` : ''}
-    </button>
+    ${itemMainHTML(i, showCategory)}
     ${right}
   </li>`;
+}
+
+function itemMainHTML(i, showCategory) {
+  const meta = [
+    showCategory && i.category ? `<span>${esc(i.category)}</span>` : '',
+    isLow(i) ? '<span class="badge bad">Low</span>' : '',
+  ].filter(Boolean).join('');
+  return `<button class="item-main" data-act="edit">
+      <span class="item-name">${esc(i.name)}</span>
+      ${meta ? `<span class="item-meta">${meta}</span>` : ''}
+    </button>`;
 }
 
 /** Groups items by category, in category display order ("Uncategorized" last). */
