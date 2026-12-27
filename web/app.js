@@ -528,7 +528,7 @@ function openItem(item = null) {
   $('#item-updated').textContent = item && item.updated_at
     ? `Last changed ${item.updated_at}${item.updated_by ? ' by ' + item.updated_by : ''}` : '';
   $('#dlg-item').showModal();
-  if (!item) form.elements.name.focus();
+  // Don't focus a text field here: that pops up the phone keyboard before you tap anything.
 }
 
 async function saveItem(e) {

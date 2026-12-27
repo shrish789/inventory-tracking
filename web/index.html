@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=11">
+  <link rel="stylesheet" href="styles.css?v=12">
   <script>
     // Runs before the app: if anything fails, show the error and a reset button instead of a dead page.
     window.resetApp = function () {
@@ -110,7 +110,7 @@
   <!-- Add / edit item -->
   <dialog id="dlg-item">
     <form id="form-item" autocomplete="off" novalidate>
-      <h2 id="item-title">Add item</h2>
+      <h2 id="item-title" tabindex="-1" autofocus>Add item</h2>
       <label>Name<input name="name" required maxlength="120"></label>
       <div class="row">
         <label>Quantity<input name="quantity" type="number" inputmode="decimal" step="any" min="0" value="1"></label>
@@ -143,7 +143,7 @@
   <!-- Settings -->
   <dialog id="dlg-settings">
     <form id="form-settings" autocomplete="off">
-      <h2>Settings</h2>
+      <h2 tabindex="-1" autofocus>Settings</h2>
       <label>API URL<input name="apiUrl" type="url" required placeholder="https://script.google.com/macros/s/…/exec"></label>
       <label>API key<input name="apiKey" required autocapitalize="off" spellcheck="false"></label>
       <label>Your name<input name="who" required maxlength="40" placeholder="Shown in the History tab"></label>
@@ -163,6 +163,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/Sortable.min.js"></script>
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>
