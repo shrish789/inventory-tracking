@@ -58,7 +58,7 @@ const savedView = readJSON(STORE.view, {}) || {};
 const view = {
   q: '',
   tab: 'all',                                  // all | low | hidden
-  cats: new Set(savedView.cats || []),         // selected category chips (empty = all)
+  cats: new Set(savedView.cats || []),         // categories ticked in the filter (empty = all)
   sort: savedView.sort || 'custom',            // custom | az | low | qty | recent
 };
 const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
@@ -342,13 +342,21 @@ function render() {
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === view.tab));
   $('#sort').value = view.sort;
 
-  // Category chips: categories present in this tab, plus any still selected.
+  // Category filter: categories present in this tab (with counts), plus any still ticked.
   const base = tabItems();
-  const present = new Set(base.map(i => i.category).filter(Boolean));
-  const chipCats = allCategories().filter(c => present.has(c) || view.cats.has(c));
-  $('#chips').innerHTML =
-    `<button class="chip${view.cats.size ? '' : ' active'}" data-cat="">All</button>` +
-    chipCats.map(c => `<button class="chip${view.cats.has(c) ? ' active' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+  const counts = {};
+  base.forEach(i => { if (i.category) counts[i.category] = (counts[i.category] || 0) + 1; });
+  const filterCats = allCategories().filter(c => counts[c] || view.cats.has(c));
+  $('#cats-options').innerHTML = filterCats.length
+    ? filterCats.map(c => `<label class="cat-option">
+        <input type="checkbox" value="${esc(c)}"${view.cats.has(c) ? ' checked' : ''}>
+        <span>${esc(c)}</span><span class="muted">${counts[c] || 0}</span>
+      </label>`).join('')
+    : '<p class="muted small">No categories yet.</p>';
+  const picked = [...view.cats];
+  $('#cats-label').textContent = !picked.length ? 'All categories'
+    : picked.length <= 2 ? picked.join(', ') : `${picked.length} categories`;
+  $('#btn-cats').classList.toggle('active', picked.length > 0);
 
   const q = view.q.trim().toLowerCase();
   const list = base.filter(i =>
@@ -415,6 +423,7 @@ function renderArrange() {
 
 function startArrange() {
   flushAll();
+  setCatsPanel(false);
   arranging = true;
   arrangeChanged = false;
   window.scrollTo(0, 0);
@@ -650,15 +659,25 @@ $('.tabs').addEventListener('click', e => {
   const t = e.target.closest('.tab');
   if (t) { view.tab = t.dataset.tab; render(); }
 });
-$('#chips').addEventListener('click', e => {
-  const chip = e.target.closest('.chip');
-  if (!chip) return;
-  const cat = chip.dataset.cat;
-  if (!cat) view.cats.clear();
-  else if (view.cats.has(cat)) view.cats.delete(cat);
-  else view.cats.add(cat);
+function setCatsPanel(open) {
+  $('#cats-panel').hidden = !open;
+  $('#btn-cats').setAttribute('aria-expanded', String(open));
+}
+$('#btn-cats').addEventListener('click', e => {
+  e.stopPropagation();
+  setCatsPanel($('#cats-panel').hidden);
+});
+$('#cats-options').addEventListener('change', e => {
+  const box = e.target;
+  if (box.checked) view.cats.add(box.value); else view.cats.delete(box.value);
   saveView();
   render();
+});
+$('#cats-clear').addEventListener('click', () => { view.cats.clear(); saveView(); render(); setCatsPanel(false); });
+$('#cats-done').addEventListener('click', () => setCatsPanel(false));
+// Close the dropdown when tapping anywhere else.
+document.addEventListener('click', e => {
+  if (!$('#cats-panel').hidden && !e.target.closest('.cat-filter')) setCatsPanel(false);
 });
 $('#sort').addEventListener('change', e => { view.sort = e.target.value; saveView(); render(); });
 $('#btn-arrange').addEventListener('click', startArrange);

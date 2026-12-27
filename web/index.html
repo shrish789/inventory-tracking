@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=7">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <header class="topbar">
@@ -35,7 +35,20 @@
       <button class="tab" data-tab="low">Low stock <span id="count-low" class="count"></span></button>
       <button class="tab" data-tab="hidden">Hidden <span id="count-hidden" class="count"></span></button>
     </div>
-    <div id="chips" class="chips" aria-label="Filter by category"></div>
+    <div class="cat-filter">
+      <button id="btn-cats" class="filter-btn" aria-haspopup="true" aria-expanded="false">
+        <span id="cats-label">All categories</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div id="cats-panel" class="cats-panel" hidden>
+        <div id="cats-options" class="cats-options"></div>
+        <div class="cats-actions">
+          <button id="cats-clear" class="btn ghost">Show all</button>
+          <span class="spacer"></span>
+          <button id="cats-done" class="btn primary small-btn">Done</button>
+        </div>
+      </div>
+    </div>
     <div class="toolbar">
       <label class="sort">Sort
         <select id="sort">
@@ -117,6 +130,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/Sortable.min.js"></script>
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

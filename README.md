@@ -53,8 +53,8 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
 - Tap an item to edit its name, quantity, unit, **category (required)** and notes. Turn on
   **Low-stock alert** to choose a **Minimum quantity** — the item is flagged (and emailed, if the
   daily trigger is on) when the quantity goes below it.
-- Tabs: **All**, **Low stock**, **Hidden**. Category **chips** filter the list — tap several to
-  combine them, **All** to clear.
+- Tabs: **All**, **Low stock**, **Hidden**. The **Categories** dropdown filters the list — tick several to
+  combine them, **Show all** to clear.
 - **Sort**: My order, A–Z, Low stock first, Highest quantity, Recently updated.
 - **Arrange & hide**: drag ≡ to reorder items within a category, or whole categories; tap **Hide**
   to take an item off the home screen. Hidden items stay in the Sheet (`hidden` = TRUE) and can be
