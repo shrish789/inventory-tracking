@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
   <header class="topbar">
@@ -28,13 +28,31 @@
     </button>
   </header>
 
-  <div class="controls">
+  <div id="controls" class="controls">
     <input id="search" type="search" placeholder="Search items or notes…" autocomplete="off">
     <div class="tabs">
       <button class="tab active" data-tab="all">All <span id="count-all" class="count"></span></button>
       <button class="tab" data-tab="low">Low stock <span id="count-low" class="count"></span></button>
+      <button class="tab" data-tab="hidden">Hidden <span id="count-hidden" class="count"></span></button>
     </div>
-    <select id="f-category" class="filter" aria-label="Filter by category"></select>
+    <div id="chips" class="chips" aria-label="Filter by category"></div>
+    <div class="toolbar">
+      <label class="sort">Sort
+        <select id="sort">
+          <option value="custom">My order</option>
+          <option value="az">A–Z</option>
+          <option value="low">Low stock first</option>
+          <option value="qty">Highest quantity</option>
+          <option value="recent">Recently updated</option>
+        </select>
+      </label>
+      <button id="btn-arrange" class="btn small-btn">Arrange &amp; hide</button>
+    </div>
+  </div>
+
+  <div id="arrange-bar" class="arrange-bar" hidden>
+    <p>Drag <b>≡</b> to reorder items or categories. Tap <b>Hide</b> to remove an item from the home screen.</p>
+    <button id="btn-arrange-done" class="btn primary">Done</button>
   </div>
 
   <main id="list" class="list"></main>
@@ -45,21 +63,30 @@
 
   <!-- Add / edit item -->
   <dialog id="dlg-item">
-    <form id="form-item" autocomplete="off">
+    <form id="form-item" autocomplete="off" novalidate>
       <h2 id="item-title">Add item</h2>
       <label>Name<input name="name" required maxlength="120"></label>
       <div class="row">
         <label>Quantity<input name="quantity" type="number" inputmode="decimal" step="any" min="0" value="1"></label>
         <label>Unit<select name="unit" id="f-item-unit"></select></label>
       </div>
-      <div class="row">
-        <label>Category<select name="category" id="f-item-category"></select></label>
-        <label>Alert below<select name="min_qty" id="f-item-alert"></select></label>
+      <label>Category<select name="category" id="f-item-category" required></select></label>
+      <div class="switch-row">
+        <span>Low-stock alert</span>
+        <label class="switch" aria-label="Low-stock alert">
+          <input type="checkbox" id="f-alert-on">
+          <span class="slider"></span>
+        </label>
       </div>
+      <label id="min-qty-field" hidden>Minimum quantity
+        <select name="min_qty" id="f-item-min"></select>
+        <span class="hint">You'll be alerted when the quantity goes below this.</span>
+      </label>
       <label>Notes<textarea name="notes" rows="2"></textarea></label>
       <p id="item-updated" class="muted small"></p>
       <div class="actions">
         <button type="button" id="btn-delete" class="btn danger">Delete</button>
+        <button type="button" id="btn-hide" class="btn ghost">Hide</button>
         <span class="spacer"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" id="btn-save" class="btn primary">Save</button>
@@ -83,10 +110,9 @@
     </form>
   </dialog>
 
-
-
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=5"></script>
+  <script src="vendor/Sortable.min.js"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

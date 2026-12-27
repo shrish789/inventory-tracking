@@ -15,7 +15,10 @@
 const ITEMS_SHEET = 'Items';
 const HISTORY_SHEET = 'History';
 // Columns the app reads and writes. Any other columns in the sheet are left untouched.
-const FIELDS = ['id', 'name', 'category', 'quantity', 'unit', 'min_qty', 'notes', 'updated_at', 'updated_by'];
+const FIELDS = [
+  'id', 'name', 'category', 'quantity', 'unit', 'min_qty', 'notes',
+  'hidden', 'sort_order', 'updated_at', 'updated_by',
+];
 
 /* ---------- one-time setup ---------- */
 
@@ -77,7 +80,7 @@ function handle(req) {
 
     switch (req.action) {
       case 'list':
-        return json({ ok: true, items: readItems() });
+        return json({ ok: true, items: readItems(), categoryOrder: getCategoryOrder() });
       case 'save':
         return json({ ok: true, item: withLock(() => saveItem(req.item || {}, who)) });
       case 'adjust':
@@ -85,6 +88,13 @@ function handle(req) {
       case 'delete':
         withLock(() => deleteItem(String(req.id), who));
         return json({ ok: true });
+      case 'setHidden':
+        return json({ ok: true, item: withLock(() => setHidden(String(req.id), !!req.hidden, who)) });
+      case 'reorder':
+        withLock(() => reorder(req.ids || [], req.categoryOrder));
+        return json({ ok: true });
+      case 'addMany':
+        return json({ ok: true, items: withLock(() => addMany(req.items || [], who)) });
       default:
         return json({ ok: false, error: 'Unknown action' });
     }
@@ -150,6 +160,8 @@ function rowToItem(row, cols, tz) {
     unit: String(get('unit')).trim(),
     min_qty: minQty === '' || isNaN(Number(minQty)) ? '' : Number(minQty),
     notes: String(get('notes')),
+    hidden: isTrue(get('hidden')),
+    sort_order: get('sort_order') === '' || isNaN(Number(get('sort_order'))) ? '' : Number(get('sort_order')),
     updated_at: updated instanceof Date ? Utilities.formatDate(updated, tz, 'yyyy-MM-dd HH:mm') : String(updated),
     updated_by: String(get('updated_by')),
   };
@@ -190,6 +202,10 @@ function findRow(sh, cols, id) {
   return -1;
 }
 
+function isTrue(v) {
+  return v === true || /^(true|yes|y|1)$/i.test(String(v).trim());
+}
+
 function num(v, fallback) {
   if (v === '' || v === null || v === undefined) return fallback;
   const n = Number(v);
@@ -201,6 +217,7 @@ function num(v, fallback) {
 function saveItem(item, who) {
   const name = String(item.name || '').trim();
   if (!name) throw new Error('Name is required');
+  if (!String(item.category || '').trim()) throw new Error('Category is required');
 
   const sh = itemsSheet();
   const { cols, width } = columns(sh);
@@ -223,12 +240,13 @@ function saveItem(item, who) {
   let row;
   if (isNew) {
     row = new Array(width).fill('');
+    values.sort_order = nextSortOrder(sh, cols);
   } else {
     r = findRow(sh, cols, id);
     if (r < 0) throw new Error('Item not found — it may have been deleted. Refresh and try again.');
     row = sh.getRange(r, 1, 1, width).getValues()[0]; // keeps columns the app doesn't use
   }
-  FIELDS.forEach(f => { row[cols[f] - 1] = values[f]; });
+  Object.keys(values).forEach(f => { row[cols[f] - 1] = values[f]; });
 
   if (isNew) sh.appendRow(row);
   else sh.getRange(r, 1, 1, width).setValues([row]);
@@ -270,6 +288,86 @@ function deleteItem(id, who) {
   logHistory(who, 'delete', name, '');
 }
 
+function setHidden(id, hidden, who) {
+  const sh = itemsSheet();
+  const { cols, width } = columns(sh);
+  const r = findRow(sh, cols, id);
+  if (r < 0) throw new Error('Item not found — it may have been deleted. Refresh and try again.');
+  sh.getRange(r, cols.hidden).setValue(hidden ? true : '');
+  const row = sh.getRange(r, 1, 1, width).getValues()[0];
+  const item = rowToItem(row, cols);
+  logHistory(who, hidden ? 'hide' : 'unhide', item.name, '');
+  return item;
+}
+
+/** Saves a custom order: ids in display order, plus (optionally) the order of categories. */
+function reorder(ids, categoryOrder) {
+  const sh = itemsSheet();
+  const { cols } = columns(sh);
+  const last = sh.getLastRow();
+  if (last >= 2 && ids.length) {
+    const pos = {};
+    ids.forEach((id, i) => { pos[String(id)] = i + 1; });
+    const idVals = sh.getRange(2, cols.id, last - 1, 1).getValues();
+    const orderRange = sh.getRange(2, cols.sort_order, last - 1, 1);
+    const orderVals = orderRange.getValues();
+    idVals.forEach((r, i) => { if (pos[String(r[0])]) orderVals[i][0] = pos[String(r[0])]; });
+    orderRange.setValues(orderVals);
+  }
+  if (Array.isArray(categoryOrder)) {
+    PropertiesService.getScriptProperties()
+      .setProperty('CATEGORY_ORDER', JSON.stringify(categoryOrder.map(String).slice(0, 200)));
+  }
+}
+
+function getCategoryOrder() {
+  try {
+    return JSON.parse(PropertiesService.getScriptProperties().getProperty('CATEGORY_ORDER') || '[]');
+  } catch (err) {
+    return [];
+  }
+}
+
+function nextSortOrder(sh, cols) {
+  const last = sh.getLastRow();
+  if (last < 2) return 1;
+  const vals = sh.getRange(2, cols.sort_order, last - 1, 1).getValues()
+    .map(r => Number(r[0])).filter(n => !isNaN(n));
+  return (vals.length ? Math.max.apply(null, vals) : 0) + 1;
+}
+
+/** Adds several items at once (e.g. a starter list), skipping names that already exist. */
+function addMany(list, who) {
+  const sh = itemsSheet();
+  const { cols, width } = columns(sh);
+  const last = sh.getLastRow();
+  const existing = new Set(last < 2 ? [] : sh.getRange(2, cols.name, last - 1, 1).getValues()
+    .map(r => String(r[0]).trim().toLowerCase()));
+  let order = nextSortOrder(sh, cols);
+  const now = new Date();
+  const rows = [];
+  list.forEach(item => {
+    const name = String(item.name || '').trim();
+    const category = String(item.category || '').trim();
+    if (!name || !category || existing.has(name.toLowerCase())) return;
+    existing.add(name.toLowerCase());
+    const values = {
+      id: Utilities.getUuid(), name: name, category: category,
+      quantity: Math.max(0, num(item.quantity, 0)), unit: String(item.unit || '').trim(),
+      min_qty: num(item.min_qty, ''), notes: String(item.notes || '').trim(),
+      hidden: '', sort_order: order++, updated_at: now, updated_by: who,
+    };
+    const row = new Array(width).fill('');
+    Object.keys(values).forEach(f => { row[cols[f] - 1] = values[f]; });
+    rows.push(row);
+  });
+  if (rows.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, rows.length, width).setValues(rows);
+    logHistory(who, 'add many', rows.length + ' items', '');
+  }
+  return rows.map(r => rowToItem(r, cols));
+}
+
 function logHistory(who, action, itemName, details) {
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(HISTORY_SHEET);
   if (sh) sh.appendRow([new Date(), who, action, itemName, details]);
@@ -286,7 +384,7 @@ function installDailyTrigger() {
 }
 
 function dailyAlerts() {
-  const low = readItems().filter(i => i.min_qty !== '' && i.quantity < i.min_qty);
+  const low = readItems().filter(i => !i.hidden && i.min_qty !== '' && i.quantity < i.min_qty);
   if (!low.length) return;
 
   const lines = low.map(i =>

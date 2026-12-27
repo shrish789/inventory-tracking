@@ -1,56 +1,50 @@
 'use strict';
 
-/* ---------- state ---------- */
+/* ---------- configuration (edit these lists to change the choices) ---------- */
 
-const $ = (sel, el = document) => el.querySelector(sel);
-const STORE = { cfg: 'inv.cfg', items: 'inv.items', synced: 'inv.synced' };
-// Category choices shown in the item form. Edit this list to change them.
 const CATEGORIES = [
   'Groceries', 'Fruits & Vegetables', 'Dairy', 'Snacks', 'Beverages', 'Spices & Masala',
   'Cleaning', 'Toiletries', 'Medicines', 'Household', 'Stationery', 'Electronics', 'Other',
 ];
-
-// Unit choices shown in the item form. Edit this list to change them.
 const UNITS = ['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'packet', 'box', 'bottle', 'dozen'];
+// "Minimum quantity" choices for the low-stock alert.
+const MIN_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 50];
 
-// "Alert below" choices: warn when quantity drops below this number. Edit to change them.
-const ALERT_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 50];
+/* ---------- state ---------- */
 
-let cfg = readJSON(STORE.cfg, {});
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const STORE = {
+  cfg: 'inv.cfg', items: 'inv.items', synced: 'inv.synced',
+  catOrder: 'inv.catorder', view: 'inv.view',
+};
+
+let cfg = readJSON(STORE.cfg, {}) || {};
+let categoryOrder = readJSON(STORE.catOrder, []) || [];
 let items = (readJSON(STORE.items, []) || []).map(normalize);
-const view = { q: '', tab: 'all', category: '' };
+const savedView = readJSON(STORE.view, {}) || {};
+const view = {
+  q: '',
+  tab: 'all',                                  // all | low | hidden
+  cats: new Set(savedView.cats || []),         // selected category chips (empty = all)
+  sort: savedView.sort || 'custom',            // custom | az | low | qty | recent
+};
 const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
 let editingId = null;
 let loading = false;
+let arranging = false;
+let arrangeChanged = false;
+let sortables = [];
 
 function readJSON(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 }
-/** Coerce whatever comes from the Sheet into the shapes the UI expects. */
-function normalize(i) {
-  const str = v => (v === null || v === undefined ? '' : String(v));
-  const min = i && i.min_qty;
-  return {
-    ...i,
-    id: str(i && i.id),
-    name: str(i && i.name).trim() || '(no name)',
-    category: str(i && i.category).trim(),
-    unit: str(i && i.unit).trim(),
-    notes: str(i && i.notes),
-    quantity: Number(i && i.quantity) || 0,
-    min_qty: min === '' || min === null || min === undefined || isNaN(Number(min)) ? '' : Number(min),
-  };
-}
-
-// If anything breaks, say so on screen instead of showing a blank page.
-function showFatal(msg) {
-  const el = document.getElementById('list');
-  if (el) el.innerHTML = `<p class="empty error-box">Something went wrong: ${esc(msg)}<br><br>Close and reopen the app. If it keeps happening, send this message to whoever maintains the app.</p>`;
-}
-window.addEventListener('error', e => showFatal(e.message || 'unknown error'));
-window.addEventListener('unhandledrejection', e => showFatal((e.reason && e.reason.message) || String(e.reason)));
-
 function persist() { localStorage.setItem(STORE.items, JSON.stringify(items)); }
+function saveView() { localStorage.setItem(STORE.view, JSON.stringify({ cats: [...view.cats], sort: view.sort })); }
+function saveCategoryOrder(order) {
+  categoryOrder = Array.isArray(order) ? order.map(String) : [];
+  localStorage.setItem(STORE.catOrder, JSON.stringify(categoryOrder));
+}
 
 /* ---------- helpers ---------- */
 
@@ -58,9 +52,64 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 const round = n => Math.round(n * 1000) / 1000;
+const str = v => (v === null || v === undefined ? '' : String(v));
 
-const isLow = i => i.min_qty !== '' && i.min_qty != null && Number(i.quantity) < Number(i.min_qty);
+/** Unique values, ignoring upper/lower case (the first spelling wins). */
+function uniqCI(values) {
+  const seen = new Set();
+  return values.filter(v => {
+    const k = String(v).trim().toLowerCase();
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+/** Returns the list's spelling of value if it matches ignoring case ("Pcs" -> "pcs"). */
+function canonical(value, list) {
+  const v = str(value).trim();
+  return list.find(x => x.toLowerCase() === v.toLowerCase()) || v;
+}
 
+/** Coerce whatever comes from the Sheet into the shapes the UI expects. */
+function normalize(i) {
+  i = i || {};
+  const min = i.min_qty;
+  const order = i.sort_order;
+  return {
+    ...i,
+    id: str(i.id),
+    name: str(i.name).trim() || '(no name)',
+    category: canonical(i.category, [...categoryOrder, ...CATEGORIES]),
+    unit: canonical(i.unit, UNITS),
+    notes: str(i.notes),
+    quantity: Number(i.quantity) || 0,
+    min_qty: min === '' || min === null || min === undefined || isNaN(Number(min)) ? '' : Number(min),
+    hidden: i.hidden === true || /^(true|yes|y|1)$/i.test(str(i.hidden).trim()),
+    sort_order: order === '' || order === null || order === undefined || isNaN(Number(order)) ? '' : Number(order),
+    updated_at: str(i.updated_at),
+    updated_by: str(i.updated_by),
+  };
+}
+
+const isLow = i => i.min_qty !== '' && Number(i.quantity) < Number(i.min_qty);
+
+/** Categories in display order: your arranged order, then the default list, then any others. */
+function allCategories() {
+  return uniqCI([...categoryOrder, ...CATEGORIES, ...items.map(i => i.category)]);
+}
+function allUnits() {
+  return uniqCI([...UNITS, ...items.map(i => i.unit)]);
+}
+
+const byName = (a, b) => a.name.localeCompare(b.name);
+const orderVal = i => (i.sort_order === '' ? Number.MAX_SAFE_INTEGER : i.sort_order);
+const SORTS = {
+  custom: (a, b) => orderVal(a) - orderVal(b) || byName(a, b),
+  az: byName,
+  low: (a, b) => isLow(b) - isLow(a) || a.quantity - b.quantity || byName(a, b),
+  qty: (a, b) => b.quantity - a.quantity || byName(a, b),
+  recent: (a, b) => b.updated_at.localeCompare(a.updated_at) || byName(a, b),
+};
 
 let toastTimer;
 function toast(msg, isError = false) {
@@ -72,15 +121,13 @@ function toast(msg, isError = false) {
   toastTimer = setTimeout(() => el.classList.remove('show'), isError ? 4000 : 2000);
 }
 
-function uniq(field) {
-  return [...new Set(items.map(i => String(i[field] || '').trim()).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b));
+// If anything breaks, say so on screen instead of showing a blank page.
+function showFatal(msg) {
+  const el = document.getElementById('list');
+  if (el) el.innerHTML = `<p class="empty error-box">Something went wrong: ${esc(msg)}<br><br>Close and reopen the app. If it keeps happening, send this message to whoever maintains the app.</p>`;
 }
-
-/** The fixed list first, then any other categories already used in the Sheet. */
-function allCategories() {
-  return [...CATEGORIES, ...uniq('category').filter(c => !CATEGORIES.includes(c))];
-}
+window.addEventListener('error', e => showFatal(e.message || 'unknown error'));
+window.addEventListener('unhandledrejection', e => showFatal((e.reason && e.reason.message) || String(e.reason)));
 
 /* ---------- API ---------- */
 
@@ -100,7 +147,11 @@ async function api(action, data = {}) {
   if (!res.ok) throw new Error('Server error (' + res.status + ')');
   let body;
   try { body = await res.json(); } catch { throw new Error('Unexpected response — check the API URL'); }
-  if (!body.ok) throw new Error(body.error || 'Request failed');
+  if (!body.ok) {
+    const msg = body.error || 'Request failed';
+    if (msg === 'Unknown action') throw new Error('The Apps Script code is out of date. Paste the latest Code.gs and deploy a new version.');
+    throw new Error(msg);
+  }
   return body;
 }
 
@@ -109,16 +160,21 @@ function upsert(item) {
   if (idx >= 0) items[idx] = item; else items.push(item);
 }
 
+function applyList(body) {
+  if (Array.isArray(body.categoryOrder)) saveCategoryOrder(body.categoryOrder);
+  items = body.items.map(normalize)
+    // Keep any taps that haven't been sent yet.
+    .map(i => (pending[i.id] ? { ...i, quantity: round(i.quantity + pending[i.id].delta) } : i));
+  persist();
+  localStorage.setItem(STORE.synced, String(Date.now()));
+}
+
 async function refresh(silent = false) {
-  if (!cfg.apiUrl || loading) return;
+  if (!cfg.apiUrl || loading || arranging) return;
   loading = true;
   $('#btn-refresh').classList.add('spin');
   try {
-    const { items: fresh } = await api('list');
-    // Keep any taps that haven't been sent yet.
-    items = fresh.map(normalize).map(i => (pending[i.id] ? { ...i, quantity: round(i.quantity + pending[i.id].delta) } : i));
-    persist();
-    localStorage.setItem(STORE.synced, String(Date.now()));
+    applyList(await api('list'));
     render();
   } catch (err) {
     if (!silent) toast(err.message, true);
@@ -166,11 +222,35 @@ async function flush(id) {
 }
 const flushAll = () => Object.keys(pending).forEach(flush);
 
+/* ---------- hide / unhide ---------- */
+
+async function setHidden(id, hidden) {
+  const item = items.find(i => i.id === id);
+  if (!item) return false;
+  item.hidden = hidden;
+  persist();
+  try {
+    const { item: saved } = await api('setHidden', { id, hidden });
+    upsert(normalize(saved));
+    persist();
+    toast(hidden ? `"${item.name}" hidden` : `"${item.name}" is back on the home screen`);
+    return true;
+  } catch (err) {
+    item.hidden = !hidden;
+    persist();
+    toast(err.message, true);
+    return false;
+  }
+}
+
 /* ---------- rendering ---------- */
 
-function fillSelect(sel, values, allLabel, current) {
-  sel.innerHTML = `<option value="">${esc(allLabel)}</option>` +
-    values.map(v => `<option${v === current ? ' selected' : ''}>${esc(v)}</option>`).join('');
+/** Fills a <select>. placeholder (optional) adds a first option with value "". */
+function fillSelect(sel, values, current, placeholder) {
+  const cur = str(current);
+  sel.innerHTML = (placeholder !== undefined ? `<option value="">${esc(placeholder)}</option>` : '') +
+    values.map(v => `<option value="${esc(v)}"${String(v) === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
+  sel.value = cur;
 }
 
 function renderSync() {
@@ -180,82 +260,198 @@ function renderSync() {
     : '';
 }
 
-function itemHTML(i) {
+function itemHTML(i, showCategory) {
   const meta = [
+    showCategory && i.category ? `<span>${esc(i.category)}</span>` : '',
     isLow(i) ? '<span class="badge bad">Low</span>' : '',
   ].filter(Boolean).join('');
+  const right = i.hidden
+    ? `<button class="btn small-btn" data-act="unhide">Unhide</button>`
+    : `<div class="qty">
+        <button data-act="dec" aria-label="Decrease ${esc(i.name)}">−</button>
+        <span class="qty-val${isLow(i) ? ' low' : ''}">${esc(i.quantity)}${i.unit ? `<small>${esc(i.unit)}</small>` : ''}</span>
+        <button data-act="inc" aria-label="Increase ${esc(i.name)}">+</button>
+      </div>`;
   return `<li class="item" data-id="${esc(i.id)}">
     <button class="item-main" data-act="edit">
       <span class="item-name">${esc(i.name)}</span>
       ${meta ? `<span class="item-meta">${meta}</span>` : ''}
     </button>
-    <div class="qty">
-      <button data-act="dec" aria-label="Decrease ${esc(i.name)}">−</button>
-      <span class="qty-val${isLow(i) ? ' low' : ''}">${esc(i.quantity)}${i.unit ? `<small>${esc(i.unit)}</small>` : ''}</span>
-      <button data-act="inc" aria-label="Increase ${esc(i.name)}">+</button>
-    </div>
+    ${right}
   </li>`;
 }
 
-function render() {
-  const used = new Set(uniq('category'));
-  const categories = allCategories().filter(c => used.has(c));
-  if (view.category && !categories.includes(view.category)) view.category = '';
-  fillSelect($('#f-category'), categories, 'All categories', view.category);
+/** Groups items by category, in category display order ("Uncategorized" last). */
+function groupByCategory(list) {
+  const groups = new Map();
+  list.forEach(i => {
+    if (!groups.has(i.category)) groups.set(i.category, []);
+    groups.get(i.category).push(i);
+  });
+  const order = allCategories().map(c => c.toLowerCase());
+  const rank = k => (k ? (order.includes(k.toLowerCase()) ? order.indexOf(k.toLowerCase()) : order.length) : order.length + 1);
+  return [...groups.keys()].sort((a, b) => rank(a) - rank(b)).map(k => [k, groups.get(k)]);
+}
 
-  $('#count-all').textContent = items.length || '';
-  $('#count-low').textContent = items.filter(isLow).length || '';
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === view.tab));
+function tabItems() {
+  return items.filter(i => (view.tab === 'hidden' ? i.hidden : !i.hidden && (view.tab === 'all' || isLow(i))));
+}
+
+function render() {
+  if (arranging) return renderArrange();
+  $('#controls').hidden = false;
+  $('#arrange-bar').hidden = true;
+  $('#btn-add').hidden = false;
+
+  const visible = items.filter(i => !i.hidden);
+  $('#count-all').textContent = visible.length || '';
+  $('#count-low').textContent = visible.filter(isLow).length || '';
+  $('#count-hidden').textContent = items.filter(i => i.hidden).length || '';
+  $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === view.tab));
+  $('#sort').value = view.sort;
+
+  // Category chips: categories present in this tab, plus any still selected.
+  const base = tabItems();
+  const present = new Set(base.map(i => i.category).filter(Boolean));
+  const chipCats = allCategories().filter(c => present.has(c) || view.cats.has(c));
+  $('#chips').innerHTML =
+    `<button class="chip${view.cats.size ? '' : ' active'}" data-cat="">All</button>` +
+    chipCats.map(c => `<button class="chip${view.cats.has(c) ? ' active' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
 
   const q = view.q.trim().toLowerCase();
-  const list = items.filter(i =>
+  const list = base.filter(i =>
     (!q || [i.name, i.category, i.notes].join(' ').toLowerCase().includes(q)) &&
-    (!view.category || i.category === view.category) &&
-    (view.tab === 'all' || isLow(i)));
+    (!view.cats.size || view.cats.has(i.category)));
 
   if (!list.length) {
     $('#list').innerHTML = `<p class="empty">${
       !cfg.apiUrl ? 'Open Settings (⚙) to connect your Google Sheet.'
+      : view.tab === 'hidden' && !base.length ? 'No hidden items. Use “Arrange &amp; hide” to hide items you don’t need.'
       : !items.length ? 'No items yet. Tap + to add your first one.'
       : 'Nothing matches.'}</p>`;
     return;
   }
 
+  const sort = SORTS[view.sort] || SORTS.custom;
+  if (view.sort === 'custom' || view.sort === 'az') {
+    $('#list').innerHTML = groupByCategory(list).map(([cat, rows]) =>
+      `<section class="group"><h3>${esc(cat || 'Uncategorized')}</h3><ul>${rows.sort(sort).map(i => itemHTML(i, false)).join('')}</ul></section>`
+    ).join('');
+  } else {
+    $('#list').innerHTML = `<section class="group"><ul>${list.sort(sort).map(i => itemHTML(i, true)).join('')}</ul></section>`;
+  }
+}
 
-  const groups = new Map();
-  list.forEach(i => {
-    const key = i.category || '';
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(i);
-  });
-  const order = allCategories();
-  const rank = k => (k ? (order.includes(k) ? order.indexOf(k) : order.length) : order.length + 1);
-  const keys = [...groups.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-  $('#list').innerHTML = keys.map(k => {
-    const rows = groups.get(k).sort((a, b) => a.name.localeCompare(b.name)).map(itemHTML).join('');
-    return `<section class="group"><h3>${esc(k || 'Uncategorized')}</h3><ul>${rows}</ul></section>`;
-  }).join('');
+/* ---------- arrange & hide mode ---------- */
+
+function renderArrange() {
+  $('#controls').hidden = true;
+  $('#arrange-bar').hidden = false;
+  $('#btn-add').hidden = true;
+  sortables.forEach(s => s.destroy());
+  sortables = [];
+
+  const groups = groupByCategory(items.filter(i => !i.hidden));
+  if (!groups.length) {
+    $('#list').innerHTML = '<p class="empty">Nothing to arrange yet.</p>';
+    return;
+  }
+  $('#list').innerHTML = groups.map(([cat, rows]) => `
+    <section class="group" data-cat="${esc(cat)}">
+      <h3><span class="handle cat-handle" aria-label="Drag category">≡</span>${esc(cat || 'Uncategorized')}</h3>
+      <ul>${rows.sort(SORTS.custom).map(i => `
+        <li class="item arrange" data-id="${esc(i.id)}">
+          <span class="handle item-handle" aria-label="Drag item">≡</span>
+          <span class="item-name">${esc(i.name)}</span>
+          <button class="btn small-btn" data-act="hide">Hide</button>
+        </li>`).join('')}
+      </ul>
+    </section>`).join('');
+
+  if (!window.Sortable) {
+    toast('Could not load drag-and-drop. Reload the app and try again.', true);
+    return;
+  }
+  const onEnd = () => { arrangeChanged = true; };
+  sortables.push(new window.Sortable($('#list'), {
+    draggable: '.group', handle: '.cat-handle', animation: 150, onEnd,
+  }));
+  $$('#list .group ul').forEach(ul => sortables.push(new window.Sortable(ul, {
+    handle: '.item-handle', animation: 150, onEnd,
+  })));
+}
+
+function startArrange() {
+  flushAll();
+  arranging = true;
+  arrangeChanged = false;
+  window.scrollTo(0, 0);
+  render();
+}
+
+async function finishArrange() {
+  const shownCats = $$('#list .group').map(s => s.dataset.cat).filter(Boolean);
+  const ids = $$('#list .item[data-id]').map(li => li.dataset.id);
+  sortables.forEach(s => s.destroy());
+  sortables = [];
+  arranging = false;
+
+  if (arrangeChanged) {
+    const newCatOrder = uniqCI([...shownCats, ...allCategories()]);
+    ids.forEach((id, idx) => {
+      const it = items.find(i => i.id === id);
+      if (it) it.sort_order = idx + 1;
+    });
+    saveCategoryOrder(newCatOrder);
+    persist();
+    view.sort = 'custom';
+    saveView();
+    render();
+    try {
+      await api('reorder', { ids, categoryOrder: newCatOrder });
+      toast('Order saved');
+    } catch (err) {
+      toast('Order not saved: ' + err.message, true);
+    }
+  } else {
+    render();
+  }
 }
 
 /* ---------- item form ---------- */
 
-const FIELDS = ['name', 'quantity', 'unit', 'category', 'min_qty', 'notes'];
+function setAlertUI(on) {
+  $('#f-alert-on').checked = on;
+  $('#min-qty-field').hidden = !on;
+  if (on && !$('#f-item-min').value) $('#f-item-min').value = '1';
+}
 
-function openItem(item = null, preset = {}) {
+function openItem(item = null) {
   const form = $('#form-item');
   form.reset();
   editingId = item ? item.id : null;
-  const src = item || { quantity: 1, unit: 'pcs', category: view.category, ...preset };
-  fillSelect($('#f-item-category'), allCategories(), 'Choose a category', src.category || '');
-  fillSelect($('#f-item-unit'), [...UNITS, ...uniq('unit').filter(u => !UNITS.includes(u))], 'No unit', src.unit || '');
-  const alert = src.min_qty === '' || src.min_qty == null ? '' : String(src.min_qty);
-  const levels = ALERT_LEVELS.map(String);
-  if (alert && !levels.includes(alert)) levels.push(alert); // keep a value typed into the Sheet
+  const src = item || {
+    name: '', quantity: 1, unit: 'pcs', notes: '', min_qty: '',
+    category: view.cats.size === 1 ? [...view.cats][0] : '',
+  };
+
+  form.elements.name.value = src.name;
+  form.elements.quantity.value = src.quantity;
+  form.elements.notes.value = src.notes || '';
+  fillSelect($('#f-item-unit'), allUnits(), src.unit, 'No unit');
+  fillSelect($('#f-item-category'), allCategories(), src.category, 'Choose a category');
+
+  const levels = MIN_LEVELS.map(String);
+  const min = src.min_qty === '' ? '' : String(src.min_qty);
+  if (min && !levels.includes(min)) levels.push(min); // keep a value typed into the Sheet
   levels.sort((a, b) => Number(a) - Number(b));
-  fillSelect($('#f-item-alert'), levels, 'Off', alert);
-  FIELDS.forEach(f => { form.elements[f].value = src[f] ?? ''; });
+  fillSelect($('#f-item-min'), levels, min || '1');
+  setAlertUI(min !== '');
+
   $('#item-title').textContent = item ? 'Edit item' : 'Add item';
   $('#btn-delete').hidden = !item;
+  $('#btn-hide').hidden = !item;
+  $('#btn-hide').textContent = item && item.hidden ? 'Unhide' : 'Hide';
   $('#item-updated').textContent = item && item.updated_at
     ? `Last changed ${item.updated_at}${item.updated_by ? ' by ' + item.updated_by : ''}` : '';
   $('#dlg-item').showModal();
@@ -265,7 +461,17 @@ function openItem(item = null, preset = {}) {
 async function saveItem(e) {
   e.preventDefault();
   const form = e.target;
-  const data = Object.fromEntries(FIELDS.map(f => [f, form.elements[f].value.trim()]));
+  const data = {
+    name: form.elements.name.value.trim(),
+    quantity: form.elements.quantity.value.trim(),
+    unit: form.elements.unit.value,
+    category: form.elements.category.value,
+    min_qty: $('#f-alert-on').checked ? form.elements.min_qty.value : '',
+    notes: form.elements.notes.value.trim(),
+  };
+  if (!data.name) { toast('Please enter a name', true); form.elements.name.focus(); return; }
+  if (!data.category) { toast('Please choose a category', true); form.elements.category.focus(); return; }
+
   if (editingId && pending[editingId]) await flush(editingId);
   const btn = $('#btn-save');
   btn.disabled = true;
@@ -287,7 +493,7 @@ async function saveItem(e) {
 
 async function deleteItem() {
   const item = items.find(i => i.id === editingId);
-  if (!item || !confirm(`Delete "${item.name}"?`)) return;
+  if (!item || !confirm(`Delete "${item.name}" permanently?\n\nTip: use Hide instead if you might need it again.`)) return;
   const btn = $('#btn-delete');
   btn.disabled = true;
   try {
@@ -304,6 +510,14 @@ async function deleteItem() {
   } finally {
     btn.disabled = false;
   }
+}
+
+async function toggleHideFromForm() {
+  const item = items.find(i => i.id === editingId);
+  if (!item) return;
+  $('#dlg-item').close();
+  await setHidden(item.id, !item.hidden);
+  render();
 }
 
 /* ---------- settings ---------- */
@@ -335,10 +549,7 @@ async function saveSettings(e) {
     localStorage.removeItem(STORE.synced);
   }
   try {
-    const { items: fresh } = await api('list');
-    items = fresh.map(normalize);
-    persist();
-    localStorage.setItem(STORE.synced, String(Date.now()));
+    applyList(await api('list'));
     $('#dlg-settings').close();
     toast(`Connected — ${items.length} item${items.length === 1 ? '' : 's'}`);
   } catch (err) {
@@ -350,14 +561,23 @@ async function saveSettings(e) {
 
 /* ---------- events ---------- */
 
-$('#list').addEventListener('click', e => {
+$('#list').addEventListener('click', async e => {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
-  const id = btn.closest('.item').dataset.id;
+  const li = btn.closest('.item');
+  const id = li.dataset.id;
   const act = btn.dataset.act;
   if (act === 'inc') bump(id, 1);
   else if (act === 'dec') bump(id, -1);
   else if (act === 'edit') openItem(items.find(i => i.id === id));
+  else if (act === 'unhide') { await setHidden(id, false); render(); }
+  else if (act === 'hide') {
+    // In arrange mode: remove the row right away, put it back if saving fails.
+    const parent = li.parentNode;
+    const next = li.nextSibling;
+    li.remove();
+    if (!(await setHidden(id, true))) parent.insertBefore(li, next);
+  }
 });
 
 $('#search').addEventListener('input', e => { view.q = e.target.value; render(); });
@@ -365,14 +585,28 @@ $('.tabs').addEventListener('click', e => {
   const t = e.target.closest('.tab');
   if (t) { view.tab = t.dataset.tab; render(); }
 });
-$('#f-category').addEventListener('change', e => { view.category = e.target.value; render(); });
+$('#chips').addEventListener('click', e => {
+  const chip = e.target.closest('.chip');
+  if (!chip) return;
+  const cat = chip.dataset.cat;
+  if (!cat) view.cats.clear();
+  else if (view.cats.has(cat)) view.cats.delete(cat);
+  else view.cats.add(cat);
+  saveView();
+  render();
+});
+$('#sort').addEventListener('change', e => { view.sort = e.target.value; saveView(); render(); });
+$('#btn-arrange').addEventListener('click', startArrange);
+$('#btn-arrange-done').addEventListener('click', finishArrange);
 
 $('#btn-add').addEventListener('click', () => openItem());
 $('#btn-refresh').addEventListener('click', () => { flushAll(); refresh(); });
 $('#btn-settings').addEventListener('click', openSettings);
 
 $('#form-item').addEventListener('submit', saveItem);
+$('#f-alert-on').addEventListener('change', e => setAlertUI(e.target.checked));
 $('#btn-delete').addEventListener('click', deleteItem);
+$('#btn-hide').addEventListener('click', toggleHideFromForm);
 $('#form-settings').addEventListener('submit', saveSettings);
 document.addEventListener('click', e => {
   if (e.target.matches('[data-close]')) e.target.closest('dialog').close();

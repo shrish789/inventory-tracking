@@ -50,17 +50,23 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
 
 - **+ / −** on an item changes quantity instantly; quick taps are batched and synced.
   Both phones see changes when the app is reopened or ↻ is tapped.
-- Items are grouped by **category**. Tap an item to edit its name, quantity, unit, category,
-  **Alert below** (low-stock threshold) and notes.
-- Category, Unit and Alert below are dropdowns; their choices are the `CATEGORIES`, `UNITS` and
-  `ALERT_LEVELS` lists at the top of `web/app.js` — edit them to change the options.
-- Tabs: **All** and **Low stock**. Filter by category, or search by name/notes.
-- The backend finds columns by their **header name** (row 1), not position. You can reorder columns,
-  delete ones the app doesn't use (e.g. old `location`, `expiry_date`, `barcode`) and add your own —
-  the app leaves unknown columns alone. Don't rename these headers: `id`, `name`, `category`,
-  `quantity`, `unit`, `min_qty`, `notes`, `updated_at`, `updated_by` (missing ones are re-added).
+- Tap an item to edit its name, quantity, unit, **category (required)** and notes. Turn on
+  **Low-stock alert** to choose a **Minimum quantity** — the item is flagged (and emailed, if the
+  daily trigger is on) when the quantity goes below it.
+- Tabs: **All**, **Low stock**, **Hidden**. Category **chips** filter the list — tap several to
+  combine them, **All** to clear.
+- **Sort**: My order, A–Z, Low stock first, Highest quantity, Recently updated.
+- **Arrange & hide**: drag ≡ to reorder items within a category, or whole categories; tap **Hide**
+  to take an item off the home screen. Hidden items stay in the Sheet (`hidden` = TRUE) and can be
+  brought back from the **Hidden** tab. Your order is shared by both phones.
+- Choices for Category, Unit and Minimum quantity are the `CATEGORIES`, `UNITS` and `MIN_LEVELS`
+  lists at the top of `web/app.js`. Spellings are matched ignoring case ("Pcs" = "pcs").
 - You can edit the **Items** sheet directly too (e.g. bulk-add rows from a laptop). Keep the header
   row; leave `id` blank for new rows — the backend fills it in on the next refresh.
+- The backend finds columns by their **header name** (row 1), not position. You can reorder columns,
+  delete ones the app doesn't use and add your own — the app leaves unknown columns alone. Don't
+  rename these headers: `id`, `name`, `category`, `quantity`, `unit`, `min_qty`, `notes`, `hidden`,
+  `sort_order`, `updated_at`, `updated_by` (missing ones are re-added automatically).
 
 ## Notes
 
