@@ -56,12 +56,15 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
   it (the top line says e.g. "Offline · 3 changes waiting to sync"). Waiting changes are kept even
   if you close the app, and are sent in order when the connection is back. A change is never
   applied twice, even if the reply from Google got lost.
-- **Low stock → Share shopping list** sends the low items (grouped by category, respecting the
-  category filter) to WhatsApp, Notes, etc. Where sharing isn't available, it copies the list.
+- **Shopping list** tab: items marked **Need to buy** plus anything running low. Mark items by
+  pressing and holding them → **Add to list**, or with the **Need to buy** switch when editing.
+  Tapping **+** on an item takes it off the list (you bought it). **Share shopping list** sends the
+  list (grouped by category, respecting the category filter) to WhatsApp, Notes, etc.; where sharing
+  isn't available, it copies it. Stored in the `to_buy` column.
 - Tap an item to edit its name, quantity, unit, **category (required)** and notes. Turn on
   **Low-stock alert** to choose a **Minimum quantity** — the item is flagged (and emailed, if the
   daily trigger is on) when the quantity goes below it.
-- Tabs: **All**, **Low stock**, **Hidden**. The **Categories** dropdown filters the list — tick several to
+- Tabs: **All**, **Shopping list**, **Hidden**. The **Categories** dropdown filters the list — tick several to
   combine them, **Show all** to clear.
 - **Delete** and **Hide** have no "Are you sure?" step: tap **Undo** in the message that appears.
 - **Delete** keeps the row in the Sheet with `is_deleted` = TRUE (who/when in `updated_by` /
@@ -84,7 +87,7 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
   row; leave `id` blank for new rows — the backend fills it in on the next refresh.
 - The backend finds columns by their **header name** (row 1), not position. You can reorder columns,
   delete ones the app doesn't use and add your own — the app leaves unknown columns alone. Don't
-  rename these headers: `id`, `name`, `category`, `quantity`, `unit`, `min_qty`, `notes`, `hidden`,
+  rename these headers: `id`, `name`, `category`, `quantity`, `unit`, `min_qty`, `notes`, `to_buy`, `hidden`,
   `sort_order`, `is_deleted`, `updated_at`, `updated_by` (missing ones are re-added automatically).
 
 ## Notes

@@ -122,6 +122,7 @@ function normalize(i) {
     quantity: Number(i.quantity) || 0,
     min_qty: min === '' || min === null || min === undefined || isNaN(Number(min)) ? '' : Number(min),
     hidden: i.hidden === true || /^(true|yes|y|1)$/i.test(str(i.hidden).trim()),
+    to_buy: i.to_buy === true || /^(true|yes|y|1)$/i.test(str(i.to_buy).trim()),
     sort_order: order === '' || order === null || order === undefined || isNaN(Number(order)) ? '' : Number(order),
     updated_at: str(i.updated_at),
     updated_by: str(i.updated_by),
@@ -129,6 +130,8 @@ function normalize(i) {
 }
 
 const isLow = i => i.min_qty !== '' && Number(i.quantity) < Number(i.min_qty);
+/** On the shopping list: marked "Need to buy", or running low. */
+const onList = i => !i.hidden && (i.to_buy || isLow(i));
 
 /** Categories in display order: your arranged order, then the default list, then any others. */
 function allCategories() {
@@ -254,7 +257,10 @@ function applyOp(op, list) {
   switch (op.type) {
     case 'adjust': {
       const k = at(op.id);
-      if (k >= 0) list[k].quantity = Math.max(0, round(list[k].quantity + op.delta));
+      if (k >= 0) {
+        list[k].quantity = Math.max(0, round(list[k].quantity + op.delta));
+        if (op.delta > 0) list[k].to_buy = false;   // bought it: off the shopping list
+      }
       break;
     }
     case 'save': {
@@ -272,6 +278,9 @@ function applyOp(op, list) {
       break;
     case 'hide':
       op.ids.forEach(id => { const k = at(id); if (k >= 0) list[k].hidden = op.hidden; });
+      break;
+    case 'tobuy':
+      op.ids.forEach(id => { const k = at(id); if (k >= 0) list[k].to_buy = op.value; });
       break;
     case 'reorder':
       op.ids.forEach((id, n) => { const k = at(id); if (k >= 0) list[k].sort_order = n + 1; });
@@ -379,8 +388,8 @@ async function sendBatch(ops) {
     ops.forEach(o => { o.batch = batchId; });
     saveOutbox();
   }
-  const wire = ops.map(({ type, id, delta, item, tempId, ids, hidden, categoryOrder }) =>
-    ({ type, id, delta, item, tempId, ids, hidden, categoryOrder }));
+  const wire = ops.map(({ type, id, delta, item, tempId, ids, hidden, value, categoryOrder }) =>
+    ({ type, id, delta, item, tempId, ids, hidden, value, categoryOrder }));
   const body = await api('batch', { batchId, ops: wire });
 
   // The Sheet has these now (or refused them): take them out of the outbox.
@@ -518,8 +527,7 @@ function updateQty(item) {
   }
   const main = li.querySelector('.item-main');
   if (main) main.outerHTML = itemMainHTML(item, FLAT_SORTS.includes(view.sort));
-  const visible = items.filter(i => !i.hidden);
-  $('#count-low').textContent = visible.filter(isLow).length || '';
+  $('#count-shop').textContent = items.filter(onList).length || '';
 }
 
 /** Re-sorts only once you've stopped tapping for a moment. */
@@ -543,6 +551,20 @@ function setHidden(ids, hidden) {
   toast(hidden ? `${what} hidden` : `${what} back on the home screen`, false, { label: 'Undo', run: () => undo(op) });
 }
 
+function setToBuy(ids, value) {
+  ids = ids.filter(id => items.some(i => i.id === id && !!i.to_buy !== value));
+  if (!ids.length) {
+    toast(value ? 'Already on the shopping list' : 'Those are on the list because they’re running low');
+    return;
+  }
+  const names = ids.map(id => items.find(i => i.id === id).name);
+  const op = enqueue({ type: 'tobuy', ids, value, label: names.join(', ') });
+  render();
+  const what = ids.length === 1 ? `"${names[0]}"` : `${ids.length} items`;
+  toast(value ? `${what} added to the shopping list` : `${what} removed from the shopping list`, false,
+    { label: 'Undo', run: () => undo(op) });
+}
+
 function removeItem(item) {
   const op = enqueue({ type: 'delete', id: item.id, label: item.name, snapshot: { ...item } });
   render();
@@ -555,11 +577,13 @@ function undo(op) {
     // Not sent yet: just forget it.
     outbox.splice(k, 1);
     if (op.type === 'delete') items = applyOp({ type: 'undelete', id: op.id, snapshot: op.snapshot }, items);
-    else items = applyOp({ ...op, hidden: !op.hidden }, items);
+    else items = applyOp({ ...op, hidden: !op.hidden, value: !op.value }, items);
     persist();
     saveOutbox();
   } else if (op.type === 'delete') {
     enqueue({ type: 'undelete', id: op.id, snapshot: op.snapshot, label: op.label });
+  } else if (op.type === 'tobuy') {
+    enqueue({ type: 'tobuy', ids: op.ids, value: !op.value, label: op.label });
   } else {
     enqueue({ type: 'hide', ids: op.ids, hidden: !op.hidden, label: op.label });
   }
@@ -576,7 +600,9 @@ function shoppingText(list) {
     lines.push('', `*${cat || 'Other'}*`);
     rows.sort(byName).forEach(i => {
       const u = i.unit ? ' ' + i.unit : '';
-      lines.push(`• ${i.name} — have ${i.quantity}${u}, keep at least ${i.min_qty}${u}`);
+      lines.push(isLow(i)
+        ? `• ${i.name} — have ${i.quantity}${u}, keep at least ${i.min_qty}${u}`
+        : `• ${i.name}` + (i.quantity ? ` — have ${i.quantity}${u}` : ''));
     });
   });
   return lines.join('\n');
@@ -654,6 +680,7 @@ function itemMainHTML(i, showCategory) {
   const meta = [
     showCategory && i.category ? `<span>${esc(i.category)}</span>` : '',
     isLow(i) ? '<span class="badge bad">Low</span>' : '',
+    i.to_buy && !i.hidden ? '<span class="badge buy">To buy</span>' : '',
   ].filter(Boolean).join('');
   return `<button class="item-main" data-act="edit">
       <span class="item-name">${esc(i.name)}</span>
@@ -674,7 +701,9 @@ function groupByCategory(list) {
 }
 
 function tabItems() {
-  return items.filter(i => (view.tab === 'hidden' ? i.hidden : !i.hidden && (view.tab === 'all' || isLow(i))));
+  if (view.tab === 'hidden') return items.filter(i => i.hidden);
+  if (view.tab === 'shop') return items.filter(onList);
+  return items.filter(i => !i.hidden);
 }
 
 function render() {
@@ -686,11 +715,13 @@ function render() {
   if (selecting) {
     $('#sel-count').textContent = `${selected.size} selected`;
     $('#sel-action').textContent = view.tab === 'hidden' ? 'Unhide' : 'Hide';
+    $('#sel-buy').hidden = view.tab === 'hidden';
+    $('#sel-buy').textContent = view.tab === 'shop' ? 'Remove' : 'Add to list';
   }
 
   const visible = items.filter(i => !i.hidden);
   $('#count-all').textContent = visible.length || '';
-  $('#count-low').textContent = visible.filter(isLow).length || '';
+  $('#count-shop').textContent = items.filter(onList).length || '';
   $('#count-hidden').textContent = items.filter(i => i.hidden).length || '';
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === view.tab));
   $('#sort').value = view.sort;
@@ -727,14 +758,14 @@ function render() {
       !cfg.apiUrl ? 'Open Settings (⚙) to connect your Google Sheet.'
       : view.tab === 'hidden' && !base.length ? 'No hidden items. Use “Arrange &amp; hide” to hide items you don’t need.'
       : !items.length ? 'No items yet. Tap + to add your first one, or<br><br><button class="btn primary" data-act="starter">Add starter items</button>'
-      : view.tab === 'low' && !base.length ? 'Nothing is running low. Turn on “Low-stock alert” for an item and it will show up here when it runs low.'
+      : view.tab === 'shop' && !base.length ? 'Your shopping list is empty.<br><br>Press and hold items and tap <b>Add to list</b>, or turn on <b>Need to buy</b> when editing an item. Items that run low show up here too.'
       : view.cats.size || view.q ? 'Nothing matches your search or category filter.<br><br><button class="btn" data-act="clear-filters">Clear filters</button>'
       : 'Nothing here.'}</p>`;
     return;
   }
 
   const sort = SORTS[view.sort] || SORTS['qty-asc'];
-  const shareBar = view.tab === 'low' && !selecting
+  const shareBar = view.tab === 'shop' && !selecting
     ? `<div class="share-bar"><span>${list.length} item${list.length === 1 ? '' : 's'} to buy</span>
         <button class="btn primary small-btn" data-act="share">Share shopping list</button></div>` : '';
   if (!FLAT_SORTS.includes(view.sort)) {   // grouped by category, sorted inside each group
@@ -851,6 +882,7 @@ function openItem(item = null, draft = null) {
   levels.sort((a, b) => Number(a) - Number(b));
   fillSelect($('#f-item-min'), levels, min || '1');
   setAlertUI(min !== '');
+  $('#f-to-buy').checked = !!src.to_buy;
 
   $('#item-title').textContent = item ? 'Edit item' : 'Add item';
   $('#btn-delete').hidden = !item;
@@ -872,6 +904,7 @@ function saveItem(e) {
     category: form.elements.category.value,
     min_qty: $('#f-alert-on').checked ? form.elements.min_qty.value : '',
     notes: form.elements.notes.value.trim(),
+    to_buy: $('#f-to-buy').checked,
   };
   if (!data.name) { toast('Please enter a name', true); form.elements.name.focus(); return; }
   if (!data.category) { toast('Please choose a category', true); form.elements.category.focus(); return; }
@@ -1097,6 +1130,12 @@ $('#sel-all').addEventListener('click', () => {
   render();
 });
 $('#sel-action').addEventListener('click', applySelection);
+$('#sel-buy').addEventListener('click', () => {
+  const ids = [...selected];
+  exitSelect();
+  setToBuy(ids, view.tab !== 'shop');
+  render();
+});
 function setCatsPanel(open) {
   $('#cats-panel').hidden = !open;
   $('#btn-cats').setAttribute('aria-expanded', String(open));

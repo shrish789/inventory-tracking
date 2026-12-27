@@ -289,3 +289,9 @@ button, .chip, .cat-option { touch-action: manipulation; }   /* no double-tap-zo
 }
 .share-bar span { flex: 1; font-size: 14px; color: var(--muted); }
 .sync.warn { color: var(--warn-ink); }
+
+/* ---------- v17: shopping list ---------- */
+.badge.buy { background: var(--chip-bg); color: var(--accent); }
+.switch-row .hint { display: block; }
+.select-bar .btn { padding-left: 12px; padding-right: 12px; }
+.sel-count { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

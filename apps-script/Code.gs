@@ -19,7 +19,7 @@ const HISTORY_SHEET = 'History';
 const OLD_COLUMNS = ['location', 'expiry_date', 'barcode'];
 // Columns the app reads and writes. Any other columns in the sheet are left untouched.
 const FIELDS = [
-  'id', 'name', 'category', 'quantity', 'unit', 'min_qty', 'notes',
+  'id', 'name', 'category', 'quantity', 'unit', 'min_qty', 'notes', 'to_buy',
   'hidden', 'sort_order', 'is_deleted', 'updated_at', 'updated_by',
 ];
 
@@ -189,6 +189,7 @@ function rowToItem(row, cols, tz) {
     unit: String(get('unit')).trim(),
     min_qty: minQty === '' || isNaN(Number(minQty)) ? '' : Number(minQty),
     notes: String(get('notes')),
+    to_buy: isTrue(get('to_buy')),
     hidden: isTrue(get('hidden')),
     sort_order: get('sort_order') === '' || isNaN(Number(get('sort_order'))) ? '' : Number(get('sort_order')),
     updated_at: updated instanceof Date ? Utilities.formatDate(updated, tz, 'yyyy-MM-dd HH:mm') : String(updated),
@@ -266,6 +267,7 @@ function saveItem(item, who) {
     updated_at: new Date(),
     updated_by: who,
   };
+  if ('to_buy' in item) values.to_buy = item.to_buy ? true : '';
 
   let r = -1;
   let row;
@@ -298,6 +300,10 @@ function adjustItem(id, delta, who) {
   const after = Math.max(0, Math.round((before + delta) * 1000) / 1000);
   const now = new Date();
   sh.getRange(r, cols.quantity).setValue(after);
+  if (delta > 0 && isTrue(row[cols.to_buy - 1])) {   // bought it: off the shopping list
+    sh.getRange(r, cols.to_buy).setValue('');
+    row[cols.to_buy - 1] = '';
+  }
   sh.getRange(r, cols.updated_at).setValue(now);
   sh.getRange(r, cols.updated_by).setValue(who);
   row[cols.quantity - 1] = after;
@@ -384,6 +390,8 @@ function runBatch(ops, batchId, who) {
           return { ok: true, item: undeleteItem(real(op.id), who) };
         case 'hide':
           return { ok: true, items: setHiddenMany((op.ids || []).map(real), !!op.hidden, who) };
+        case 'tobuy':
+          return { ok: true, items: setFlagMany((op.ids || []).map(real), 'to_buy', !!op.value, who) };
         case 'reorder':
           reorder((op.ids || []).map(real), op.categoryOrder);
           return { ok: true };
@@ -415,24 +423,31 @@ function setHidden(id, hidden, who) {
 
 /** Hides or unhides several items in one go. */
 function setHiddenMany(ids, hidden, who) {
+  return setFlagMany(ids, 'hidden', hidden, who);
+}
+
+/** Sets a TRUE/blank column (hidden, to_buy) on several items in one go. */
+function setFlagMany(ids, field, value, who) {
   const sh = itemsSheet();
   const { cols, width } = columns(sh);
   const last = sh.getLastRow();
   if (last < 2 || !ids.length) return [];
   const want = new Set(ids.map(String));
   const rows = sh.getRange(2, 1, last - 1, width).getValues();
-  const hiddenRange = sh.getRange(2, cols.hidden, last - 1, 1);
-  const hiddenVals = hiddenRange.getValues();
+  const range = sh.getRange(2, cols[field], last - 1, 1);
+  const vals = range.getValues();
   const changed = [];
   rows.forEach((r, i) => {
     if (!want.has(String(r[cols.id - 1])) || isTrue(r[cols.is_deleted - 1])) return;
-    hiddenVals[i][0] = hidden ? true : '';
-    r[cols.hidden - 1] = hiddenVals[i][0];
+    vals[i][0] = value ? true : '';
+    r[cols[field] - 1] = vals[i][0];
     changed.push(rowToItem(r, cols));
   });
-  hiddenRange.setValues(hiddenVals);
+  range.setValues(vals);
   if (changed.length) {
-    logHistory(who, hidden ? 'hide' : 'unhide',
+    const action = field === 'hidden' ? (value ? 'hide' : 'unhide')
+      : (value ? 'add to shopping list' : 'remove from shopping list');
+    logHistory(who, action,
       changed.length === 1 ? changed[0].name : changed.length + ' items',
       changed.map(i => i.name).join(', ').slice(0, 500));
   }
@@ -498,7 +513,7 @@ function addMany(list, who) {
       id: Utilities.getUuid(), name: name, category: category,
       quantity: Math.max(0, num(item.quantity, 0)), unit: String(item.unit || '').trim(),
       min_qty: num(item.min_qty, ''), notes: String(item.notes || '').trim(),
-      hidden: '', sort_order: order++, updated_at: now, updated_by: who,
+      to_buy: '', hidden: '', sort_order: order++, updated_at: now, updated_by: who,
     };
     const row = new Array(width).fill('');
     Object.keys(values).forEach(f => { row[cols[f] - 1] = values[f]; });
