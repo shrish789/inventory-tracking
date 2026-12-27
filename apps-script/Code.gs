@@ -14,6 +14,9 @@
 
 const ITEMS_SHEET = 'Items';
 const HISTORY_SHEET = 'History';
+// Columns from early versions of the app that are no longer used. setup() removes them
+// when they are empty.
+const OLD_COLUMNS = ['location', 'expiry_date', 'barcode'];
 // Columns the app reads and writes. Any other columns in the sheet are left untouched.
 const FIELDS = [
   'id', 'name', 'category', 'quantity', 'unit', 'min_qty', 'notes',
@@ -26,6 +29,7 @@ function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
 
   const items = ss.getSheetByName(ITEMS_SHEET) || ss.insertSheet(ITEMS_SHEET);
+  removeOldColumns(items);
   const { cols } = columns(items);
   items.getRange(1, 1, 1, items.getLastColumn()).setFontWeight('bold');
   items.setFrozenRows(1);
@@ -43,6 +47,25 @@ function setup() {
     props.setProperty('API_KEY', Utilities.getUuid().replace(/-/g, ''));
   }
   Logger.log('Your API key (enter it in the app settings): ' + props.getProperty('API_KEY'));
+}
+
+/** Deletes unused columns from early versions, but only if nothing is in them. */
+function removeOldColumns(sh) {
+  const lastCol = sh.getLastColumn();
+  if (lastCol < 1) return;
+  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h).trim().toLowerCase());
+  // Go right to left so deleting a column doesn't shift the ones still to check.
+  for (let c = headers.length; c >= 1; c--) {
+    if (!OLD_COLUMNS.includes(headers[c - 1])) continue;
+    const rows = sh.getLastRow() - 1;
+    const hasData = rows > 0 && sh.getRange(2, c, rows, 1).getValues().some(r => String(r[0]).trim() !== '');
+    if (hasData) {
+      Logger.log('Kept column "' + headers[c - 1] + '" because it has data. Delete it by hand if you don\'t need it.');
+    } else {
+      sh.deleteColumn(c);
+      Logger.log('Removed unused column "' + headers[c - 1] + '".');
+    }
+  }
 }
 
 /** Prints the API key again if you lose it. */

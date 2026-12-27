@@ -17,6 +17,8 @@ Do this while signed in to the **shared Google account**.
 3. Select `setup` in the function dropdown → **Run** → approve permissions
    ("Google hasn't verified this app" → Advanced → Go to … — it's your own script).
    Open the **Execution log** and copy the **API key**.
+   `setup` creates only the columns the app uses. On a sheet from an older version it also removes
+   the unused `location`, `expiry_date` and `barcode` columns — but only if they are empty.
 4. (Optional, recommended) Run `installDailyTrigger` → a daily 8am email to the shared account
    when anything is low on stock.
 5. **Deploy → New deployment** → type **Web app**
