@@ -52,8 +52,8 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
   Both phones see changes when the app is reopened or ↻ is tapped.
 - Items are grouped by **category**. Tap an item to edit its name, quantity, unit, category,
   **Alert below** (low-stock threshold) and notes.
-- Category and Unit are dropdowns; their choices are the `CATEGORIES` and `UNITS` lists at the top of
-  `web/app.js` — edit them to change the options.
+- Category, Unit and Alert below are dropdowns; their choices are the `CATEGORIES`, `UNITS` and
+  `ALERT_LEVELS` lists at the top of `web/app.js` — edit them to change the options.
 - Tabs: **All** and **Low stock**. Filter by category, or search by name/notes.
 - The backend finds columns by their **header name** (row 1), not position. You can reorder columns,
   delete ones the app doesn't use (e.g. old `location`, `expiry_date`, `barcode`) and add your own —

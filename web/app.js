@@ -13,6 +13,9 @@ const CATEGORIES = [
 // Unit choices shown in the item form. Edit this list to change them.
 const UNITS = ['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'packet', 'box', 'bottle', 'dozen'];
 
+// "Alert below" choices: warn when quantity drops below this number. Edit to change them.
+const ALERT_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 50];
+
 let cfg = readJSON(STORE.cfg, {});
 let items = (readJSON(STORE.items, []) || []).map(normalize);
 const view = { q: '', tab: 'all', category: '' };
@@ -245,6 +248,11 @@ function openItem(item = null, preset = {}) {
   const src = item || { quantity: 1, unit: 'pcs', category: view.category, ...preset };
   fillSelect($('#f-item-category'), allCategories(), 'Choose a category', src.category || '');
   fillSelect($('#f-item-unit'), [...UNITS, ...uniq('unit').filter(u => !UNITS.includes(u))], 'No unit', src.unit || '');
+  const alert = src.min_qty === '' || src.min_qty == null ? '' : String(src.min_qty);
+  const levels = ALERT_LEVELS.map(String);
+  if (alert && !levels.includes(alert)) levels.push(alert); // keep a value typed into the Sheet
+  levels.sort((a, b) => Number(a) - Number(b));
+  fillSelect($('#f-item-alert'), levels, 'Off', alert);
   FIELDS.forEach(f => { form.elements[f].value = src[f] ?? ''; });
   $('#item-title').textContent = item ? 'Edit item' : 'Add item';
   $('#btn-delete').hidden = !item;
