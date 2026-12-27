@@ -67,6 +67,8 @@ const view = {
 };
 const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
 const inflight = {};  // id -> true while an adjust request for it is on its way
+const savingIds = new Set();  // items with a save / hide / delete still on its way
+let savingCount = 0;          // how many background saves are running (shows "Saving…")
 let editingId = null;
 let loading = false;
 let arranging = false;
@@ -189,6 +191,17 @@ async function api(action, data = {}) {
   return body;
 }
 
+const isTemp = id => String(id).startsWith('tmp-');   // new item not yet confirmed by the Sheet
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitForTaps(id) { while (inflight[id]) await sleep(100); }
+function startSaving() { savingCount++; renderSync(); }
+function doneSaving() { savingCount = Math.max(0, savingCount - 1); renderSync(); }
+function nowStamp() {
+  const d = new Date();
+  const p2 = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
 function upsert(item) {
   const idx = items.findIndex(i => i.id === item.id);
   if (idx >= 0) items[idx] = item; else items.push(item);
@@ -198,8 +211,16 @@ function applyList(body) {
   if (Array.isArray(body.categoryOrder)) saveCategoryOrder(body.categoryOrder);
   const local = new Map(items.map(i => [i.id, i]));
   items = body.items.map(normalize)
-    // While taps for an item are waiting or being sent, the number on screen is the truth.
-    .map(i => ((pending[i.id] || inflight[i.id]) && local.has(i.id) ? { ...i, quantity: local.get(i.id).quantity } : i));
+    // Deleted here but the Sheet doesn't know yet: keep it gone.
+    .filter(i => !(savingIds.has(i.id) && !local.has(i.id)))
+    .map(i => {
+      if (savingIds.has(i.id) && local.has(i.id)) return local.get(i.id);   // edit still being saved
+      // While taps for an item are waiting or being sent, the number on screen is the truth.
+      if ((pending[i.id] || inflight[i.id]) && local.has(i.id)) return { ...i, quantity: local.get(i.id).quantity };
+      return i;
+    })
+    // New items still being saved.
+    .concat([...local.values()].filter(i => isTemp(i.id)));
   persist();
   localStorage.setItem(STORE.synced, String(Date.now()));
 }
@@ -234,6 +255,7 @@ let resortTimer = null;
 function bump(id, delta) {
   const item = items.find(i => i.id === id);
   if (!item) return;
+  if (isTemp(id)) { toast('Still saving this item — one moment'); return; }
   const next = round(Number(item.quantity) + delta);
   if (next < 0) return;
   item.quantity = next;
@@ -251,7 +273,7 @@ function bump(id, delta) {
 async function flush(id) {
   const p = pending[id];
   if (!p) return;
-  if (inflight[id]) {            // a request for this item is still out: send right after it
+  if (inflight[id] || savingIds.has(id)) {   // something for this item is still on its way: send right after it
     clearTimeout(p.timer);
     p.timer = null;
     return;
@@ -310,22 +332,30 @@ const flushAll = () => Object.keys(pending).forEach(flush);
 
 /* ---------- hide / unhide ---------- */
 
+/** Hides/unhides right away on screen; saves in the background and undoes it if that fails. */
 async function setHidden(id, hidden) {
   const item = items.find(i => i.id === id);
   if (!item) return false;
+  if (isTemp(id)) { toast('Still saving this item — one moment'); return false; }
   item.hidden = hidden;
   persist();
+  if (!arranging) render();
+  toast(hidden ? `"${item.name}" hidden` : `"${item.name}" is back on the home screen`);
+  savingIds.add(id);
+  startSaving();
   try {
-    const { item: saved } = await api('setHidden', { id, hidden });
-    upsert(normalize(saved));
-    persist();
-    toast(hidden ? `"${item.name}" hidden` : `"${item.name}" is back on the home screen`);
+    await api('setHidden', { id, hidden });
     return true;
   } catch (err) {
-    item.hidden = !hidden;
+    const cur = items.find(i => i.id === id);
+    if (cur) cur.hidden = !hidden;
     persist();
-    toast(err.message, true);
+    if (!arranging) render();
+    toast(`Couldn't ${hidden ? 'hide' : 'unhide'} "${item.name}": ${err.message}`, true);
     return false;
+  } finally {
+    savingIds.delete(id);
+    doneSaving();
   }
 }
 
@@ -342,6 +372,7 @@ function fillSelect(sel, values, current, placeholder) {
 function renderSync() {
   const t = Number(localStorage.getItem(STORE.synced));
   $('#sync').textContent = !cfg.apiUrl ? 'Not connected'
+    : savingCount ? 'Saving…'
     : t ? 'Synced ' + new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : '';
 }
@@ -541,13 +572,17 @@ function setAlertUI(on) {
   if (on && !$('#f-item-min').value) $('#f-item-min').value = '1';
 }
 
-function openItem(item = null) {
+function openItem(item = null, draft = null) {
+  if (item && isTemp(item.id)) { toast('Still saving this item — one moment'); return; }
   const form = $('#form-item');
   form.reset();
   editingId = item ? item.id : null;
-  const src = item || {
-    name: '', quantity: 1, unit: '', notes: '', min_qty: '',
-    category: view.cats.size === 1 ? [...view.cats][0] : '',
+  const src = {
+    ...(item || {
+      name: '', quantity: 1, unit: '', notes: '', min_qty: '',
+      category: view.cats.size === 1 ? [...view.cats][0] : '',
+    }),
+    ...(draft || {}),
   };
 
   form.elements.name.value = src.name;
@@ -587,22 +622,65 @@ async function saveItem(e) {
   if (!data.name) { toast('Please enter a name', true); form.elements.name.focus(); return; }
   if (!data.category) { toast('Please choose a category', true); form.elements.category.focus(); return; }
 
-  if (editingId && pending[editingId]) await flush(editingId);
-  const btn = $('#btn-save');
-  btn.disabled = true;
-  btn.textContent = 'Saving…';
+  const id = editingId;
+  const old = id ? items.find(i => i.id === id) : null;
+  if (id && !old) { $('#dlg-item').close(); toast('This item was removed', true); return; }
+
+  // Unsent +/- taps are replaced by the quantity in the form.
+  const droppedDelta = (id && pending[id]?.delta) || 0;
+  if (id && pending[id]) { clearTimeout(pending[id].timer); delete pending[id]; }
+
+  // 1. Show the change right away.
+  const maxOrder = Math.max(0, ...items.map(i => Number(i.sort_order) || 0));
+  const localItem = normalize({
+    ...(old || { hidden: false, sort_order: maxOrder + 1 }),
+    ...data,
+    id: id || 'tmp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    updated_at: nowStamp(),
+    updated_by: cfg.who,
+  });
+  upsert(localItem);
+  persist();
+  render();
+  $('#dlg-item').close();
+  toast(id ? 'Saved' : 'Added');
+
+  // 2. Save in the background.
+  const key = id || localItem.id;
+  savingIds.add(key);
+  startSaving();
   try {
-    const { item } = await api('save', { item: { ...data, id: editingId || '' } });
-    upsert(normalize(item));
+    if (id) await waitForTaps(id);   // let a +/- update already on its way land first
+    const { item } = await api('save', { item: { ...data, id: id || '' } });
+    const saved = normalize(item);
+    if (id) {
+      const waiting = pending[id]?.delta || 0;
+      upsert({ ...saved, hidden: items.find(i => i.id === id)?.hidden ?? saved.hidden, quantity: round(saved.quantity + waiting) });
+      updateQty(items.find(i => i.id === id));
+    } else {
+      // Swap the temporary item for the real one, keeping its place on screen.
+      const idx = items.findIndex(i => i.id === localItem.id);
+      if (idx >= 0) items[idx] = saved; else items.push(saved);
+      const li = $(`#list .item[data-id="${CSS.escape(localItem.id)}"]`);
+      if (li) li.dataset.id = saved.id;
+    }
+    persist();
+  } catch (err) {
+    // 3. It failed: undo, and reopen the form with what was typed.
+    if (id) {
+      upsert(old);
+      if (droppedDelta) pending[id] = { delta: droppedDelta, timer: null };
+    } else {
+      items = items.filter(i => i.id !== localItem.id);
+    }
     persist();
     render();
-    $('#dlg-item').close();
-    toast(editingId ? 'Saved' : 'Added');
-  } catch (err) {
-    toast(err.message, true);
+    toast(`Couldn't save "${data.name}": ${err.message}`, true);
+    if (!document.querySelector('dialog[open]')) openItem(id ? items.find(i => i.id === id) : null, data);
   } finally {
-    btn.disabled = false;
-    btn.textContent = 'Save';
+    savingIds.delete(key);
+    doneSaving();
+    if (id && pending[id] && !pending[id].timer) flush(id);
   }
 }
 
@@ -616,21 +694,29 @@ async function deleteItem() {
     danger: true,
   });
   if (!ok) return;
-  const btn = $('#btn-delete');
-  btn.disabled = true;
+
+  // Remove it right away; delete in the background and put it back if that fails.
+  $('#dlg-item').close();
+  const id = item.id;
+  const idx = items.findIndex(i => i.id === id);
+  if (pending[id]) { clearTimeout(pending[id].timer); delete pending[id]; }
+  items = items.filter(i => i.id !== id);
+  persist();
+  render();
+  toast('Deleted');
+  savingIds.add(id);
+  startSaving();
   try {
-    clearTimeout(pending[item.id]?.timer);
-    delete pending[item.id];
-    await api('delete', { id: item.id });
-    items = items.filter(i => i.id !== item.id);
+    await waitForTaps(id);
+    await api('delete', { id });
+  } catch (err) {
+    items.splice(Math.min(idx, items.length), 0, item);
     persist();
     render();
-    $('#dlg-item').close();
-    toast('Deleted');
-  } catch (err) {
-    toast(err.message, true);
+    toast(`Couldn't delete "${item.name}": ${err.message}`, true);
   } finally {
-    btn.disabled = false;
+    savingIds.delete(id);
+    doneSaving();
   }
 }
 
@@ -638,8 +724,7 @@ async function toggleHideFromForm() {
   const item = items.find(i => i.id === editingId);
   if (!item) return;
   $('#dlg-item').close();
-  await setHidden(item.id, !item.hidden);
-  render();
+  setHidden(item.id, !item.hidden);
 }
 
 /* ---------- confirmation dialog (instead of the browser's pop-up) ---------- */
@@ -763,7 +848,7 @@ $('#list').addEventListener('click', async e => {
   if (act === 'inc') bump(id, 1);
   else if (act === 'dec') bump(id, -1);
   else if (act === 'edit') openItem(items.find(i => i.id === id));
-  else if (act === 'unhide') { await setHidden(id, false); render(); }
+  else if (act === 'unhide') setHidden(id, false);
   else if (act === 'hide') {
     // In arrange mode: remove the row right away, put it back if saving fails.
     const parent = li.parentNode;
@@ -812,6 +897,7 @@ window.addEventListener('scroll', cancelHold, { passive: true });
 $('#list').addEventListener('contextmenu', e => { if (e.target.closest('.item')) e.preventDefault(); });
 
 function toggleSelect(id) {
+  if (isTemp(id)) { toast('Still saving this item — one moment'); return; }
   if (selected.has(id)) selected.delete(id); else selected.add(id);
   if (!selected.size) selecting = false;
   render();
@@ -823,33 +909,34 @@ function exitSelect() {
 
 async function applySelection() {
   const hide = view.tab !== 'hidden';
-  const ids = [...selected];
+  const ids = [...selected].filter(id => !isTemp(id));
   exitSelect();
   if (!ids.length) { render(); return; }
   const before = new Map(ids.map(id => [id, items.find(i => i.id === id)?.hidden]));
+
+  // Show it right away; save in the background and undo if that fails.
   ids.forEach(id => { const it = items.find(i => i.id === id); if (it) it.hidden = hide; });
   persist();
   render();
+  toast(`${ids.length} item${ids.length === 1 ? '' : 's'} ${hide ? 'hidden' : 'back on the home screen'}`);
+  ids.forEach(id => savingIds.add(id));
+  startSaving();
   try {
     try {
-      const { items: saved } = await api('setHiddenMany', { ids, hidden: hide });
-      saved.map(normalize).forEach(upsert);
+      await api('setHiddenMany', { ids, hidden: hide });
     } catch (err) {
       if (!/out of date/.test(err.message)) throw err;
       // Older Apps Script without bulk support: one request per item.
-      for (const id of ids) {
-        const { item } = await api('setHidden', { id, hidden: hide });
-        upsert(normalize(item));
-      }
+      for (const id of ids) await api('setHidden', { id, hidden: hide });
     }
-    persist();
-    render();
-    toast(`${ids.length} item${ids.length === 1 ? '' : 's'} ${hide ? 'hidden' : 'back on the home screen'}`);
   } catch (err) {
     ids.forEach(id => { const it = items.find(i => i.id === id); if (it) it.hidden = before.get(id); });
     persist();
     render();
-    toast('Not saved: ' + err.message, true);
+    toast(`Couldn't ${hide ? 'hide' : 'unhide'} ${ids.length === 1 ? 'the item' : 'the items'}: ${err.message}`, true);
+  } finally {
+    ids.forEach(id => savingIds.delete(id));
+    doneSaving();
   }
 }
 
