@@ -262,3 +262,10 @@ dialog input[type="date"] { -webkit-appearance: none; appearance: none; }
 .sel-count { flex: 1; font-weight: 600; }
 
 dialog h2:focus { outline: none; }
+
+/* ---------- v14: confirmation dialog ---------- */
+dialog.confirm { width: min(400px, calc(100vw - 32px)); }
+dialog.confirm h2 { margin-bottom: 8px; }
+dialog.confirm p { margin: 0 0 16px; color: var(--muted); line-height: 1.5; }
+.btn.danger-solid { background: var(--danger); color: #fff; }
+@media (prefers-color-scheme: dark) { .btn.danger-solid { color: #3a0b08; } }

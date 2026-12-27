@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=12">
+  <link rel="stylesheet" href="styles.css?v=14">
   <script>
     // Runs before the app: if anything fails, show the error and a reset button instead of a dead page.
     window.resetApp = function () {
@@ -160,9 +160,20 @@
     </form>
   </dialog>
 
+  <!-- Confirmation -->
+  <dialog id="dlg-confirm" class="confirm">
+    <h2 id="confirm-title" tabindex="-1" autofocus></h2>
+    <p id="confirm-message"></p>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" id="confirm-cancel" class="btn">Cancel</button>
+      <button type="button" id="confirm-ok" class="btn primary">OK</button>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/Sortable.min.js"></script>
-  <script src="app.js?v=13"></script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>

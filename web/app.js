@@ -566,7 +566,14 @@ async function saveItem(e) {
 
 async function deleteItem() {
   const item = items.find(i => i.id === editingId);
-  if (!item || !confirm(`Delete "${item.name}"?\n\nIt disappears from the app. The Sheet keeps the row (marked is_deleted = TRUE) for history.\n\nTip: use Hide instead if you might need it again.`)) return;
+  if (!item) return;
+  const ok = await askConfirm({
+    title: `Delete "${item.name}"?`,
+    message: 'It will be removed from your list. If you might need it again later, use Hide instead.',
+    okLabel: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
   const btn = $('#btn-delete');
   btn.disabled = true;
   try {
@@ -593,6 +600,30 @@ async function toggleHideFromForm() {
   render();
 }
 
+/* ---------- confirmation dialog (instead of the browser's pop-up) ---------- */
+
+function askConfirm({ title, message, okLabel = 'OK', danger = false }) {
+  return new Promise(resolve => {
+    const dlg = $('#dlg-confirm');
+    $('#confirm-title').textContent = title;
+    $('#confirm-message').textContent = message;
+    const ok = $('#confirm-ok');
+    ok.textContent = okLabel;
+    ok.className = 'btn ' + (danger ? 'danger-solid' : 'primary');
+    const finish = result => {
+      ok.onclick = null;
+      $('#confirm-cancel').onclick = null;
+      dlg.onclose = null;
+      if (dlg.open) dlg.close();
+      resolve(result);
+    };
+    ok.onclick = () => finish(true);
+    $('#confirm-cancel').onclick = () => finish(false);
+    dlg.onclose = () => finish(false);   // back button / Esc
+    dlg.showModal();
+  });
+}
+
 /* ---------- starter items ---------- */
 
 function missingStarterItems() {
@@ -605,7 +636,12 @@ function missingStarterItems() {
 async function addStarterItems() {
   const toAdd = missingStarterItems();
   if (!toAdd.length) { toast('You already have all the starter items'); return; }
-  if (!confirm(`Add ${toAdd.length} starter items?\n\nThey start at quantity 0 with alerts off. Items you already have are skipped, and you can hide any you don't need.`)) return;
+  const ok = await askConfirm({
+    title: `Add ${toAdd.length} starter items?`,
+    message: 'They start at 0 with alerts off. Items you already have won’t be added again, and you can hide any you don’t need.',
+    okLabel: 'Add items',
+  });
+  if (!ok) return;
   const btns = $$('[data-act="starter"], #btn-starter');
   btns.forEach(b => { b.disabled = true; });
   try {
