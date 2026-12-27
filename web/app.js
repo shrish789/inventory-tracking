@@ -4,12 +4,15 @@
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const STORE = { cfg: 'inv.cfg', items: 'inv.items', synced: 'inv.synced' };
-const EXPIRY_WARN_DAYS = 7;
-const SCANNER_SRC = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
+// Category choices shown in the item form. Edit this list to change them.
+const CATEGORIES = [
+  'Groceries', 'Fruits & Vegetables', 'Dairy', 'Snacks', 'Beverages', 'Spices & Masala',
+  'Cleaning', 'Toiletries', 'Medicines', 'Household', 'Stationery', 'Electronics', 'Other',
+];
 
 let cfg = readJSON(STORE.cfg, {});
 let items = readJSON(STORE.items, []);
-const view = { q: '', tab: 'all', location: '', category: '' };
+const view = { q: '', tab: 'all', category: '' };
 const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
 let editingId = null;
 let loading = false;
@@ -26,24 +29,8 @@ function esc(s) {
 }
 const round = n => Math.round(n * 1000) / 1000;
 
-function daysUntil(dateStr) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) return null;
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const now = new Date();
-  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
-}
 const isLow = i => i.min_qty !== '' && i.min_qty != null && Number(i.quantity) < Number(i.min_qty);
-const isExpiring = i => { const d = daysUntil(i.expiry_date); return d !== null && d <= EXPIRY_WARN_DAYS; };
 
-function expiryBadge(i) {
-  const d = daysUntil(i.expiry_date);
-  if (d === null) return '';
-  if (d < 0) return `<span class="badge bad">Expired ${-d}d ago</span>`;
-  if (d === 0) return '<span class="badge bad">Expires today</span>';
-  if (d <= EXPIRY_WARN_DAYS) return `<span class="badge warn">Expires in ${d}d</span>`;
-  const [y, m, day] = i.expiry_date.split('-').map(Number);
-  return `<span>Exp ${new Date(y, m - 1, day).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: '2-digit' })}</span>`;
-}
 
 let toastTimer;
 function toast(msg, isError = false) {
@@ -58,6 +45,11 @@ function toast(msg, isError = false) {
 function uniq(field) {
   return [...new Set(items.map(i => String(i[field] || '').trim()).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b));
+}
+
+/** The fixed list first, then any other categories already used in the Sheet. */
+function allCategories() {
+  return [...CATEGORIES, ...uniq('category').filter(c => !CATEGORIES.includes(c))];
 }
 
 /* ---------- API ---------- */
@@ -163,9 +155,7 @@ function renderSync() {
 
 function itemHTML(i) {
   const meta = [
-    i.category ? `<span>${esc(i.category)}</span>` : '',
     isLow(i) ? '<span class="badge bad">Low</span>' : '',
-    expiryBadge(i),
   ].filter(Boolean).join('');
   return `<li class="item" data-id="${esc(i.id)}">
     <button class="item-main" data-act="edit">
@@ -181,27 +171,21 @@ function itemHTML(i) {
 }
 
 function render() {
-  const locations = uniq('location');
-  const categories = uniq('category');
-  if (view.location && !locations.includes(view.location)) view.location = '';
+  const used = new Set(uniq('category'));
+  const categories = allCategories().filter(c => used.has(c));
   if (view.category && !categories.includes(view.category)) view.category = '';
-  fillSelect($('#f-location'), locations, 'All locations', view.location);
   fillSelect($('#f-category'), categories, 'All categories', view.category);
-  fillDatalist($('#dl-location'), locations);
-  fillDatalist($('#dl-category'), categories);
   fillDatalist($('#dl-unit'), [...new Set(['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'box', ...uniq('unit')])]);
 
   $('#count-all').textContent = items.length || '';
   $('#count-low').textContent = items.filter(isLow).length || '';
-  $('#count-exp').textContent = items.filter(isExpiring).length || '';
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === view.tab));
 
   const q = view.q.trim().toLowerCase();
   const list = items.filter(i =>
-    (!q || [i.name, i.category, i.location, i.notes, i.barcode].join(' ').toLowerCase().includes(q)) &&
-    (!view.location || i.location === view.location) &&
+    (!q || [i.name, i.category, i.notes].join(' ').toLowerCase().includes(q)) &&
     (!view.category || i.category === view.category) &&
-    (view.tab === 'all' || (view.tab === 'low' ? isLow(i) : isExpiring(i))));
+    (view.tab === 'all' || isLow(i)));
 
   if (!list.length) {
     $('#list').innerHTML = `<p class="empty">${
@@ -211,34 +195,32 @@ function render() {
     return;
   }
 
-  if (view.tab === 'expiring') {
-    list.sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
-    $('#list').innerHTML = `<section class="group"><ul>${list.map(itemHTML).join('')}</ul></section>`;
-    return;
-  }
 
   const groups = new Map();
   list.forEach(i => {
-    const key = i.location || '';
+    const key = i.category || '';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(i);
   });
-  const keys = [...groups.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b));
+  const order = allCategories();
+  const rank = k => (k ? (order.includes(k) ? order.indexOf(k) : order.length) : order.length + 1);
+  const keys = [...groups.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   $('#list').innerHTML = keys.map(k => {
     const rows = groups.get(k).sort((a, b) => a.name.localeCompare(b.name)).map(itemHTML).join('');
-    return `<section class="group"><h3>${esc(k || 'No location')}</h3><ul>${rows}</ul></section>`;
+    return `<section class="group"><h3>${esc(k || 'Uncategorized')}</h3><ul>${rows}</ul></section>`;
   }).join('');
 }
 
 /* ---------- item form ---------- */
 
-const FIELDS = ['name', 'quantity', 'unit', 'location', 'category', 'min_qty', 'expiry_date', 'barcode', 'notes'];
+const FIELDS = ['name', 'quantity', 'unit', 'category', 'min_qty', 'notes'];
 
 function openItem(item = null, preset = {}) {
   const form = $('#form-item');
   form.reset();
   editingId = item ? item.id : null;
-  const src = item || { quantity: 1, location: view.location, category: view.category, ...preset };
+  const src = item || { quantity: 1, category: view.category, ...preset };
+  fillSelect($('#f-item-category'), allCategories(), 'Choose a category', src.category || '');
   FIELDS.forEach(f => { form.elements[f].value = src[f] ?? ''; });
   $('#item-title').textContent = item ? 'Edit item' : 'Add item';
   $('#btn-delete').hidden = !item;
@@ -334,65 +316,6 @@ async function saveSettings(e) {
   renderSync();
 }
 
-/* ---------- barcode scanning ---------- */
-
-let scanner = null;
-let scanResolve = null;
-
-function loadScanner() {
-  if (window.Html5Qrcode) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = SCANNER_SRC;
-    s.onload = resolve;
-    s.onerror = () => { s.remove(); reject(new Error('Could not load the scanner (are you online?)')); };
-    document.head.appendChild(s);
-  });
-}
-
-async function stopScan(result) {
-  const done = scanResolve;
-  scanResolve = null;
-  if (scanner) {
-    try { await scanner.stop(); } catch { /* not started */ }
-    try { scanner.clear(); } catch { /* ignore */ }
-    scanner = null;
-  }
-  if ($('#dlg-scan').open) $('#dlg-scan').close();
-  if (done) done(result);
-}
-
-function scanBarcode() {
-  return new Promise(async resolve => {
-    scanResolve = resolve;
-    $('#dlg-scan').showModal();
-    try {
-      await loadScanner();
-      scanner = new window.Html5Qrcode('reader');
-      await scanner.start(
-        { facingMode: 'environment' },
-        { fps: 10, qrbox: (w, h) => ({ width: Math.max(50, Math.floor(w * 0.85)), height: Math.max(50, Math.floor(Math.min(w, h) * 0.5)) }) },
-        text => { if (navigator.vibrate) navigator.vibrate(60); stopScan(text); },
-        () => {},
-      );
-    } catch (err) {
-      const msg = String(err?.message || err);
-      await stopScan(null);
-      toast(/permission|notallowed/i.test(msg + (err?.name || ''))
-        ? 'Camera access was blocked. Allow it in your browser settings.'
-        : msg, true);
-    }
-  });
-}
-
-async function scanAndFind() {
-  const code = await scanBarcode();
-  if (!code) return;
-  const found = items.find(i => i.barcode && i.barcode === code);
-  if (found) openItem(found);
-  else { openItem(null, { barcode: code }); toast('New barcode — add the item'); }
-}
-
 /* ---------- events ---------- */
 
 $('#list').addEventListener('click', e => {
@@ -410,19 +333,11 @@ $('.tabs').addEventListener('click', e => {
   const t = e.target.closest('.tab');
   if (t) { view.tab = t.dataset.tab; render(); }
 });
-$('#f-location').addEventListener('change', e => { view.location = e.target.value; render(); });
 $('#f-category').addEventListener('change', e => { view.category = e.target.value; render(); });
 
 $('#btn-add').addEventListener('click', () => openItem());
 $('#btn-refresh').addEventListener('click', () => { flushAll(); refresh(); });
 $('#btn-settings').addEventListener('click', openSettings);
-$('#btn-scan').addEventListener('click', scanAndFind);
-$('#btn-scan-field').addEventListener('click', async () => {
-  const code = await scanBarcode();
-  if (code) $('#form-item').elements.barcode.value = code;
-});
-$('#btn-scan-cancel').addEventListener('click', () => stopScan(null));
-$('#dlg-scan').addEventListener('cancel', e => { e.preventDefault(); stopScan(null); });
 
 $('#form-item').addEventListener('submit', saveItem);
 $('#btn-delete').addEventListener('click', deleteItem);

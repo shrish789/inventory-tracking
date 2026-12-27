@@ -20,9 +20,6 @@
       <h1>Inventory</h1>
       <span id="sync" class="sync"></span>
     </div>
-    <button id="btn-scan" class="icon-btn" aria-label="Scan a barcode">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>
-    </button>
     <button id="btn-refresh" class="icon-btn" aria-label="Refresh">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
     </button>
@@ -32,16 +29,12 @@
   </header>
 
   <div class="controls">
-    <input id="search" type="search" placeholder="Search items, places, notes…" autocomplete="off">
+    <input id="search" type="search" placeholder="Search items or notes…" autocomplete="off">
     <div class="tabs">
       <button class="tab active" data-tab="all">All <span id="count-all" class="count"></span></button>
       <button class="tab" data-tab="low">Low stock <span id="count-low" class="count"></span></button>
-      <button class="tab" data-tab="expiring">Expiring <span id="count-exp" class="count"></span></button>
     </div>
-    <div class="filters">
-      <select id="f-location" aria-label="Filter by location"></select>
-      <select id="f-category" aria-label="Filter by category"></select>
-    </div>
+    <select id="f-category" class="filter" aria-label="Filter by category"></select>
   </div>
 
   <main id="list" class="list"></main>
@@ -60,19 +53,8 @@
         <label>Unit<input name="unit" list="dl-unit" placeholder="pcs, kg, L"></label>
       </div>
       <div class="row">
-        <label>Location<input name="location" list="dl-location" placeholder="Kitchen shelf"></label>
-        <label>Category<input name="category" list="dl-category" placeholder="Groceries"></label>
-      </div>
-      <div class="row">
+        <label>Category<select name="category" id="f-item-category"></select></label>
         <label>Alert below<input name="min_qty" type="number" inputmode="decimal" step="any" min="0" placeholder="off"></label>
-        <label>Expiry date<input name="expiry_date" type="date"></label>
-      </div>
-      <div class="field">
-        <label for="f-barcode">Barcode</label>
-        <div class="inline">
-          <input id="f-barcode" name="barcode" inputmode="numeric">
-          <button type="button" id="btn-scan-field" class="btn">Scan</button>
-        </div>
       </div>
       <label>Notes<textarea name="notes" rows="2"></textarea></label>
       <p id="item-updated" class="muted small"></p>
@@ -101,18 +83,7 @@
     </form>
   </dialog>
 
-  <!-- Barcode scanner -->
-  <dialog id="dlg-scan">
-    <h2>Scan barcode</h2>
-    <div id="reader"></div>
-    <div class="actions">
-      <span class="spacer"></span>
-      <button type="button" id="btn-scan-cancel" class="btn">Cancel</button>
-    </div>
-  </dialog>
 
-  <datalist id="dl-location"></datalist>
-  <datalist id="dl-category"></datalist>
   <datalist id="dl-unit"></datalist>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

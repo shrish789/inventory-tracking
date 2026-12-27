@@ -18,7 +18,7 @@ Do this while signed in to the **shared Google account**.
    ("Google hasn't verified this app" → Advanced → Go to … — it's your own script).
    Open the **Execution log** and copy the **API key**.
 4. (Optional, recommended) Run `installDailyTrigger` → a daily 8am email to the shared account
-   when anything is low or expiring within 7 days.
+   when anything is low on stock.
 5. **Deploy → New deployment** → type **Web app**
    - Execute as: **Me**
    - Who has access: **Anyone** (the API key is what protects it)
@@ -50,9 +50,12 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
 
 - **+ / −** on an item changes quantity instantly; quick taps are batched and synced.
   Both phones see changes when the app is reopened or ↻ is tapped.
-- Tap an item to edit, set **Alert below** (low-stock threshold), expiry date, barcode, notes.
-- **Barcode icon** (top): scan a product — opens the matching item, or starts a new one.
-- Tabs: **Low stock**, **Expiring** (within 7 days / expired). Filter by location and category.
+- Items are grouped by **category**. Tap an item to edit its name, quantity, unit, category,
+  **Alert below** (low-stock threshold) and notes.
+- Category choices come from the `CATEGORIES` list at the top of `web/app.js` — edit it to change them.
+- Tabs: **All** and **Low stock**. Filter by category, or search by name/notes.
+- The Sheet still has `location`, `expiry_date` and `barcode` columns. The app no longer uses them;
+  leave them in place (the backend relies on the column order).
 - You can edit the **Items** sheet directly too (e.g. bulk-add rows from a laptop). Keep the header
   row; leave `id` blank for new rows — the app fills it in on the next refresh.
 

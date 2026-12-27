@@ -78,8 +78,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .tab.active { background: var(--accent); color: var(--accent-ink); }
 .count:empty { display: none; }
 .count { opacity: 0.75; font-variant-numeric: tabular-nums; }
-.filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.filters select {
+.filter {
   width: 100%; padding: 8px 10px; border-radius: 10px;
   border: 1px solid var(--line); background: var(--card); font-size: 14px;
 }
@@ -133,7 +132,7 @@ dialog {
 dialog::backdrop { background: rgba(0,0,0,.45); }
 dialog h2 { margin: 0 0 14px; font-size: 20px; }
 dialog form { display: grid; gap: 12px; }
-dialog label, .field { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+dialog label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 dialog input, dialog textarea, dialog select {
   width: 100%; padding: 10px 12px; border-radius: 10px;
   border: 1px solid var(--line); background: var(--bg); font-size: 16px; /* 16px avoids iOS zoom */
@@ -141,7 +140,6 @@ dialog input, dialog textarea, dialog select {
 }
 dialog input[type="date"] { -webkit-appearance: none; appearance: none; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.inline { display: flex; gap: 8px; }
 .actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
 .spacer { flex: 1; }
 .btn {
@@ -153,7 +151,6 @@ dialog input[type="date"] { -webkit-appearance: none; appearance: none; }
 .btn:disabled { opacity: .5; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; margin: 0; }
-#reader { width: 100%; min-height: 240px; border-radius: 12px; overflow: hidden; background: #000; }
 
 /* Toast */
 .toast {
