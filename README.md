@@ -55,10 +55,12 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
 - Category and Unit are dropdowns; their choices are the `CATEGORIES` and `UNITS` lists at the top of
   `web/app.js` — edit them to change the options.
 - Tabs: **All** and **Low stock**. Filter by category, or search by name/notes.
-- The Sheet still has `location`, `expiry_date` and `barcode` columns. The app no longer uses them;
-  leave them in place (the backend relies on the column order).
+- The backend finds columns by their **header name** (row 1), not position. You can reorder columns,
+  delete ones the app doesn't use (e.g. old `location`, `expiry_date`, `barcode`) and add your own —
+  the app leaves unknown columns alone. Don't rename these headers: `id`, `name`, `category`,
+  `quantity`, `unit`, `min_qty`, `notes`, `updated_at`, `updated_by` (missing ones are re-added).
 - You can edit the **Items** sheet directly too (e.g. bulk-add rows from a laptop). Keep the header
-  row; leave `id` blank for new rows — the app fills it in on the next refresh.
+  row; leave `id` blank for new rows — the backend fills it in on the next refresh.
 
 ## Notes
 

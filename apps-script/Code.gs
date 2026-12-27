@@ -1,20 +1,21 @@
 /**
  * Home Inventory — Google Apps Script backend (JSON API over a Google Sheet).
  *
+ * Columns are found by their header name (row 1), not by position, so you can
+ * reorder columns, delete ones you don't need, or add your own. Missing columns
+ * the app needs are added automatically at the end.
+ *
  * Setup (once):
  *   1. Run `setup` from the editor and approve permissions. Copy the API key it logs.
- *   2. (Optional) Run `installDailyTrigger` for daily low-stock / expiry emails.
+ *   2. (Optional) Run `installDailyTrigger` for a daily low-stock email.
  *   3. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone.
+ * After changing this code: Deploy > Manage deployments > Edit > Version: New version.
  */
 
 const ITEMS_SHEET = 'Items';
 const HISTORY_SHEET = 'History';
-const HEADERS = [
-  'id', 'name', 'category', 'location', 'quantity', 'unit',
-  'min_qty', 'expiry_date', 'barcode', 'notes', 'updated_at', 'updated_by',
-];
-const COL = HEADERS.reduce((m, h, i) => ((m[h] = i + 1), m), {});
-const EXPIRY_WARN_DAYS = 7;
+// Columns the app reads and writes. Any other columns in the sheet are left untouched.
+const FIELDS = ['id', 'name', 'category', 'quantity', 'unit', 'min_qty', 'notes', 'updated_at', 'updated_by'];
 
 /* ---------- one-time setup ---------- */
 
@@ -22,13 +23,11 @@ function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
 
   const items = ss.getSheetByName(ITEMS_SHEET) || ss.insertSheet(ITEMS_SHEET);
-  items.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
+  const { cols } = columns(items);
+  items.getRange(1, 1, 1, items.getLastColumn()).setFontWeight('bold');
   items.setFrozenRows(1);
-  // Keep ids and barcodes as text (barcodes lose leading zeros otherwise).
-  items.getRange(1, COL.id, items.getMaxRows(), 1).setNumberFormat('@');
-  items.getRange(1, COL.barcode, items.getMaxRows(), 1).setNumberFormat('@');
-  items.getRange(2, COL.expiry_date, items.getMaxRows() - 1, 1).setNumberFormat('yyyy-mm-dd');
-  items.getRange(2, COL.updated_at, items.getMaxRows() - 1, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+  items.getRange(1, cols.id, items.getMaxRows(), 1).setNumberFormat('@'); // ids stay text
+  items.getRange(2, cols.updated_at, items.getMaxRows() - 1, 1).setNumberFormat('yyyy-mm-dd hh:mm');
 
   const history = ss.getSheetByName(HISTORY_SHEET) || ss.insertSheet(HISTORY_SHEET);
   history.getRange(1, 1, 1, 5)
@@ -109,7 +108,7 @@ function withLock(fn) {
   }
 }
 
-/* ---------- data access ---------- */
+/* ---------- columns by header name ---------- */
 
 function itemsSheet() {
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ITEMS_SHEET);
@@ -117,46 +116,74 @@ function itemsSheet() {
   return sh;
 }
 
+/**
+ * Reads the header row and returns { cols: {field: columnNumber}, width }.
+ * Headers are matched case-insensitively; missing app columns are appended.
+ */
+function columns(sh) {
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0]
+    .map(h => String(h).trim().toLowerCase());
+  const cols = {};
+  headers.forEach((h, i) => { if (h && !cols[h]) cols[h] = i + 1; });
+
+  let next = headers.reduce((last, h, i) => (h ? i + 1 : last), 0) + 1;
+  FIELDS.forEach(f => {
+    if (!cols[f]) {
+      sh.getRange(1, next).setValue(f).setFontWeight('bold');
+      cols[f] = next++;
+    }
+  });
+  return { cols, width: Math.max(lastCol, next - 1) };
+}
+
+function rowToItem(row, cols, tz) {
+  tz = tz || Session.getScriptTimeZone();
+  const get = f => row[cols[f] - 1];
+  const updated = get('updated_at');
+  const minQty = get('min_qty');
+  return {
+    id: String(get('id')),
+    name: String(get('name')).trim(),
+    category: String(get('category')).trim(),
+    quantity: Number(get('quantity')) || 0,
+    unit: String(get('unit')).trim(),
+    min_qty: minQty === '' || isNaN(Number(minQty)) ? '' : Number(minQty),
+    notes: String(get('notes')),
+    updated_at: updated instanceof Date ? Utilities.formatDate(updated, tz, 'yyyy-MM-dd HH:mm') : String(updated),
+    updated_by: String(get('updated_by')),
+  };
+}
+
 function readItems() {
   const sh = itemsSheet();
+  const { cols, width } = columns(sh);
   const last = sh.getLastRow();
   if (last < 2) return [];
   const tz = Session.getScriptTimeZone();
-  const rows = sh.getRange(2, 1, last - 1, HEADERS.length).getValues();
+  const rows = sh.getRange(2, 1, last - 1, width).getValues();
+  const idIdx = cols.id - 1;
+  const nameIdx = cols.name - 1;
 
   // Rows typed directly into the sheet have no id yet: give them one.
-  const missing = rows.map((r, i) => i).filter(i => rows[i][0] === '' && String(rows[i][1]).trim() !== '');
+  const missing = [];
+  rows.forEach((r, i) => { if (r[idIdx] === '' && String(r[nameIdx]).trim() !== '') missing.push(i); });
   if (missing.length) {
     withLock(() => missing.forEach(i => {
-      rows[i][0] = Utilities.getUuid();
-      sh.getRange(i + 2, COL.id).setValue(rows[i][0]);
+      rows[i][idIdx] = Utilities.getUuid();
+      sh.getRange(i + 2, cols.id).setValue(rows[i][idIdx]);
     }));
   }
 
-  return rows.filter(r => r[0] !== '').map(r => rowToItem(r, tz));
+  return rows
+    .filter(r => r[idIdx] !== '' && String(r[nameIdx]).trim() !== '')
+    .map(r => rowToItem(r, cols, tz));
 }
 
-function rowToItem(row, tz) {
-  tz = tz || Session.getScriptTimeZone();
-  const o = {};
-  HEADERS.forEach((h, i) => {
-    let v = row[i];
-    if (v instanceof Date) {
-      v = Utilities.formatDate(v, tz, h === 'updated_at' ? 'yyyy-MM-dd HH:mm' : 'yyyy-MM-dd');
-    }
-    o[h] = v;
-  });
-  o.id = String(o.id);
-  o.barcode = String(o.barcode);
-  o.quantity = Number(o.quantity) || 0;
-  o.min_qty = o.min_qty === '' ? '' : Number(o.min_qty);
-  return o;
-}
-
-function findRow(sh, id) {
+function findRow(sh, cols, id) {
   const last = sh.getLastRow();
   if (last < 2) return -1;
-  const ids = sh.getRange(2, COL.id, last - 1, 1).getValues();
+  const ids = sh.getRange(2, cols.id, last - 1, 1).getValues();
   for (let i = 0; i < ids.length; i++) {
     if (String(ids[i][0]) === id) return i + 2;
   }
@@ -169,64 +196,76 @@ function num(v, fallback) {
   return isNaN(n) ? fallback : n;
 }
 
+/* ---------- actions ---------- */
+
 function saveItem(item, who) {
   const name = String(item.name || '').trim();
   if (!name) throw new Error('Name is required');
 
   const sh = itemsSheet();
+  const { cols, width } = columns(sh);
   const isNew = !item.id;
   const id = isNew ? Utilities.getUuid() : String(item.id);
-  const expiry = String(item.expiry_date || '').trim();
-  if (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) throw new Error('Expiry must be YYYY-MM-DD');
 
-  const row = [
-    id,
-    name,
-    String(item.category || '').trim(),
-    String(item.location || '').trim(),
-    Math.max(0, num(item.quantity, 0)),
-    String(item.unit || '').trim(),
-    num(item.min_qty, ''),
-    expiry,
-    String(item.barcode || '').trim(),
-    String(item.notes || '').trim(),
-    new Date(),
-    who,
-  ];
+  const values = {
+    id: id,
+    name: name,
+    category: String(item.category || '').trim(),
+    quantity: Math.max(0, num(item.quantity, 0)),
+    unit: String(item.unit || '').trim(),
+    min_qty: num(item.min_qty, ''),
+    notes: String(item.notes || '').trim(),
+    updated_at: new Date(),
+    updated_by: who,
+  };
 
+  let r = -1;
+  let row;
   if (isNew) {
-    sh.appendRow(row);
+    row = new Array(width).fill('');
   } else {
-    const r = findRow(sh, id);
+    r = findRow(sh, cols, id);
     if (r < 0) throw new Error('Item not found — it may have been deleted. Refresh and try again.');
-    sh.getRange(r, 1, 1, HEADERS.length).setValues([row]);
+    row = sh.getRange(r, 1, 1, width).getValues()[0]; // keeps columns the app doesn't use
   }
-  logHistory(who, isNew ? 'add' : 'edit', name, 'qty ' + row[COL.quantity - 1] + (row[COL.unit - 1] ? ' ' + row[COL.unit - 1] : ''));
-  return rowToItem(row);
+  FIELDS.forEach(f => { row[cols[f] - 1] = values[f]; });
+
+  if (isNew) sh.appendRow(row);
+  else sh.getRange(r, 1, 1, width).setValues([row]);
+
+  logHistory(who, isNew ? 'add' : 'edit', name, 'qty ' + values.quantity + (values.unit ? ' ' + values.unit : ''));
+  return rowToItem(row, cols);
 }
 
 function adjustItem(id, delta, who) {
   if (!isFinite(delta) || delta === 0) throw new Error('Invalid change amount');
   const sh = itemsSheet();
-  const r = findRow(sh, id);
+  const { cols, width } = columns(sh);
+  const r = findRow(sh, cols, id);
   if (r < 0) throw new Error('Item not found — it may have been deleted. Refresh and try again.');
 
-  const qtyCell = sh.getRange(r, COL.quantity);
-  const before = Number(qtyCell.getValue()) || 0;
+  const row = sh.getRange(r, 1, 1, width).getValues()[0];
+  const before = Number(row[cols.quantity - 1]) || 0;
   const after = Math.max(0, Math.round((before + delta) * 1000) / 1000);
-  qtyCell.setValue(after);
-  sh.getRange(r, COL.updated_at, 1, 2).setValues([[new Date(), who]]);
+  const now = new Date();
+  sh.getRange(r, cols.quantity).setValue(after);
+  sh.getRange(r, cols.updated_at).setValue(now);
+  sh.getRange(r, cols.updated_by).setValue(who);
+  row[cols.quantity - 1] = after;
+  row[cols.updated_at - 1] = now;
+  row[cols.updated_by - 1] = who;
 
-  const item = rowToItem(sh.getRange(r, 1, 1, HEADERS.length).getValues()[0]);
+  const item = rowToItem(row, cols);
   logHistory(who, delta > 0 ? 'increase' : 'decrease', item.name, before + ' → ' + after);
   return item;
 }
 
 function deleteItem(id, who) {
   const sh = itemsSheet();
-  const r = findRow(sh, id);
+  const { cols } = columns(sh);
+  const r = findRow(sh, cols, id);
   if (r < 0) return; // already gone
-  const name = sh.getRange(r, COL.name).getValue();
+  const name = sh.getRange(r, cols.name).getValue();
   sh.deleteRow(r);
   logHistory(who, 'delete', name, '');
 }
@@ -236,7 +275,7 @@ function logHistory(who, action, itemName, details) {
   if (sh) sh.appendRow([new Date(), who, action, itemName, details]);
 }
 
-/* ---------- daily email alerts ---------- */
+/* ---------- daily email alert ---------- */
 
 function installDailyTrigger() {
   ScriptApp.getProjectTriggers()
@@ -247,36 +286,16 @@ function installDailyTrigger() {
 }
 
 function dailyAlerts() {
-  const items = readItems();
-  const tz = Session.getScriptTimeZone();
-  const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
-  const dayMs = 86400000;
-  const daysUntil = s => Math.round((new Date(s + 'T00:00:00Z') - new Date(today + 'T00:00:00Z')) / dayMs);
+  const low = readItems().filter(i => i.min_qty !== '' && i.quantity < i.min_qty);
+  if (!low.length) return;
 
-  const low = items.filter(i => i.min_qty !== '' && i.quantity < i.min_qty);
-  const expiring = items
-    .filter(i => /^\d{4}-\d{2}-\d{2}$/.test(i.expiry_date) && daysUntil(i.expiry_date) <= EXPIRY_WARN_DAYS)
-    .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
-  if (!low.length && !expiring.length) return;
-
-  const lines = [];
-  if (low.length) {
-    lines.push('LOW STOCK');
-    low.forEach(i => lines.push('• ' + i.name + ': ' + i.quantity + ' ' + i.unit + ' (alert below ' + i.min_qty + ')' + (i.location ? ' — ' + i.location : '')));
-    lines.push('');
-  }
-  if (expiring.length) {
-    lines.push('EXPIRING / EXPIRED');
-    expiring.forEach(i => {
-      const d = daysUntil(i.expiry_date);
-      const when = d < 0 ? 'expired ' + -d + 'd ago' : d === 0 ? 'expires today' : 'expires in ' + d + 'd';
-      lines.push('• ' + i.name + ': ' + when + ' (' + i.expiry_date + ')' + (i.location ? ' — ' + i.location : ''));
-    });
-  }
+  const lines = low.map(i =>
+    '• ' + i.name + ': ' + i.quantity + (i.unit ? ' ' + i.unit : '') +
+    ' (alert below ' + i.min_qty + ')' + (i.category ? ' — ' + i.category : ''));
 
   MailApp.sendEmail(
     Session.getEffectiveUser().getEmail(),
-    'Home inventory: ' + low.length + ' low, ' + expiring.length + ' expiring',
+    'Home inventory: ' + low.length + ' item' + (low.length === 1 ? '' : 's') + ' running low',
     lines.join('\n')
   );
 }

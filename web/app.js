@@ -14,7 +14,7 @@ const CATEGORIES = [
 const UNITS = ['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'packet', 'box', 'bottle', 'dozen'];
 
 let cfg = readJSON(STORE.cfg, {});
-let items = readJSON(STORE.items, []);
+let items = (readJSON(STORE.items, []) || []).map(normalize);
 const view = { q: '', tab: 'all', category: '' };
 const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
 let editingId = null;
@@ -23,6 +23,30 @@ let loading = false;
 function readJSON(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 }
+/** Coerce whatever comes from the Sheet into the shapes the UI expects. */
+function normalize(i) {
+  const str = v => (v === null || v === undefined ? '' : String(v));
+  const min = i && i.min_qty;
+  return {
+    ...i,
+    id: str(i && i.id),
+    name: str(i && i.name).trim() || '(no name)',
+    category: str(i && i.category).trim(),
+    unit: str(i && i.unit).trim(),
+    notes: str(i && i.notes),
+    quantity: Number(i && i.quantity) || 0,
+    min_qty: min === '' || min === null || min === undefined || isNaN(Number(min)) ? '' : Number(min),
+  };
+}
+
+// If anything breaks, say so on screen instead of showing a blank page.
+function showFatal(msg) {
+  const el = document.getElementById('list');
+  if (el) el.innerHTML = `<p class="empty error-box">Something went wrong: ${esc(msg)}<br><br>Close and reopen the app. If it keeps happening, send this message to whoever maintains the app.</p>`;
+}
+window.addEventListener('error', e => showFatal(e.message || 'unknown error'));
+window.addEventListener('unhandledrejection', e => showFatal((e.reason && e.reason.message) || String(e.reason)));
+
 function persist() { localStorage.setItem(STORE.items, JSON.stringify(items)); }
 
 /* ---------- helpers ---------- */
@@ -89,7 +113,7 @@ async function refresh(silent = false) {
   try {
     const { items: fresh } = await api('list');
     // Keep any taps that haven't been sent yet.
-    items = fresh.map(i => (pending[i.id] ? { ...i, quantity: round(i.quantity + pending[i.id].delta) } : i));
+    items = fresh.map(normalize).map(i => (pending[i.id] ? { ...i, quantity: round(i.quantity + pending[i.id].delta) } : i));
     persist();
     localStorage.setItem(STORE.synced, String(Date.now()));
     render();
@@ -128,7 +152,7 @@ async function flush(id) {
   try {
     const { item } = await api('adjust', { id, delta: p.delta });
     const stillPending = pending[id]?.delta || 0;
-    upsert({ ...item, quantity: round(item.quantity + stillPending) });
+    upsert(normalize({ ...item, quantity: round(item.quantity + stillPending) }));
   } catch (err) {
     const item = items.find(i => i.id === id);
     if (item) item.quantity = Math.max(0, round(item.quantity - p.delta));
@@ -240,7 +264,7 @@ async function saveItem(e) {
   btn.textContent = 'Saving…';
   try {
     const { item } = await api('save', { item: { ...data, id: editingId || '' } });
-    upsert(item);
+    upsert(normalize(item));
     persist();
     render();
     $('#dlg-item').close();
@@ -304,7 +328,7 @@ async function saveSettings(e) {
   }
   try {
     const { items: fresh } = await api('list');
-    items = fresh;
+    items = fresh.map(normalize);
     persist();
     localStorage.setItem(STORE.synced, String(Date.now()));
     $('#dlg-settings').close();
