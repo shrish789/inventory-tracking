@@ -62,7 +62,8 @@ let items = [];   // loaded at startup (bottom of file), once all helpers exist
 const savedView = readJSON(STORE.view, {}) || {};
 const view = {
   q: '',
-  tab: 'all',                                  // all | low | hidden
+  // all | shop | hidden — remembered, so a reload stays on the same tab
+  tab: ['all', 'shop', 'hidden'].includes(savedView.tab) ? savedView.tab : 'all',
   cats: new Set(savedView.cats || []),         // categories ticked in the filter (empty = all)
   // Within each category, quantity (lowest first) is the default sort. Older saved
   // choices (before v2) are reset so everyone gets the new default once.
@@ -80,7 +81,7 @@ function readJSON(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 }
 function persist() { localStorage.setItem(STORE.items, JSON.stringify(items)); }
-function saveView() { localStorage.setItem(STORE.view, JSON.stringify({ v: 2, cats: [...view.cats], sort: view.sort })); }
+function saveView() { localStorage.setItem(STORE.view, JSON.stringify({ v: 2, cats: [...view.cats], sort: view.sort, tab: view.tab })); }
 function saveCategoryOrder(order) {
   categoryOrder = Array.isArray(order) ? order.map(String) : [];
   localStorage.setItem(STORE.catOrder, JSON.stringify(categoryOrder));
@@ -1118,7 +1119,7 @@ $('#list').addEventListener('click', e => {
 $('#search').addEventListener('input', e => { view.q = e.target.value; render(); });
 $('.tabs').addEventListener('click', e => {
   const t = e.target.closest('.tab');
-  if (t) { view.tab = t.dataset.tab; exitSelect(); render(); }
+  if (t) { view.tab = t.dataset.tab; exitSelect(); saveView(); render(); }
 });
 
 /* ---------- press and hold to select ---------- */
