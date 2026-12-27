@@ -50,7 +50,7 @@
       <label>Name<input name="name" required maxlength="120"></label>
       <div class="row">
         <label>Quantity<input name="quantity" type="number" inputmode="decimal" step="any" min="0" value="1"></label>
-        <label>Unit<input name="unit" list="dl-unit" placeholder="pcs, kg, L"></label>
+        <label>Unit<select name="unit" id="f-item-unit"></select></label>
       </div>
       <div class="row">
         <label>Category<select name="category" id="f-item-category"></select></label>
@@ -84,7 +84,6 @@
   </dialog>
 
 
-  <datalist id="dl-unit"></datalist>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

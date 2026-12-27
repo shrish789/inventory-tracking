@@ -10,6 +10,9 @@ const CATEGORIES = [
   'Cleaning', 'Toiletries', 'Medicines', 'Household', 'Stationery', 'Electronics', 'Other',
 ];
 
+// Unit choices shown in the item form. Edit this list to change them.
+const UNITS = ['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'packet', 'box', 'bottle', 'dozen'];
+
 let cfg = readJSON(STORE.cfg, {});
 let items = readJSON(STORE.items, []);
 const view = { q: '', tab: 'all', category: '' };
@@ -142,9 +145,6 @@ function fillSelect(sel, values, allLabel, current) {
   sel.innerHTML = `<option value="">${esc(allLabel)}</option>` +
     values.map(v => `<option${v === current ? ' selected' : ''}>${esc(v)}</option>`).join('');
 }
-function fillDatalist(dl, values) {
-  dl.innerHTML = values.map(v => `<option value="${esc(v)}">`).join('');
-}
 
 function renderSync() {
   const t = Number(localStorage.getItem(STORE.synced));
@@ -175,7 +175,6 @@ function render() {
   const categories = allCategories().filter(c => used.has(c));
   if (view.category && !categories.includes(view.category)) view.category = '';
   fillSelect($('#f-category'), categories, 'All categories', view.category);
-  fillDatalist($('#dl-unit'), [...new Set(['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'box', ...uniq('unit')])]);
 
   $('#count-all').textContent = items.length || '';
   $('#count-low').textContent = items.filter(isLow).length || '';
@@ -219,8 +218,9 @@ function openItem(item = null, preset = {}) {
   const form = $('#form-item');
   form.reset();
   editingId = item ? item.id : null;
-  const src = item || { quantity: 1, category: view.category, ...preset };
+  const src = item || { quantity: 1, unit: 'pcs', category: view.category, ...preset };
   fillSelect($('#f-item-category'), allCategories(), 'Choose a category', src.category || '');
+  fillSelect($('#f-item-unit'), [...UNITS, ...uniq('unit').filter(u => !UNITS.includes(u))], 'No unit', src.unit || '');
   FIELDS.forEach(f => { form.elements[f].value = src[f] ?? ''; });
   $('#item-title').textContent = item ? 'Edit item' : 'Add item';
   $('#btn-delete').hidden = !item;
