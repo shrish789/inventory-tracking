@@ -55,6 +55,8 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
   daily trigger is on) when the quantity goes below it.
 - Tabs: **All**, **Low stock**, **Hidden**. The **Categories** dropdown filters the list — tick several to
   combine them, **Show all** to clear.
+- **Press and hold** an item to select it, then tap (or hold) more items; the bar at the bottom
+  hides them all at once (**Unhide** in the Hidden tab). **Select all** picks everything listed.
 - **Sort**: My order, A–Z, Low stock first, Highest quantity, Recently updated.
 - **Arrange & hide**: drag ≡ to reorder items within a category, or whole categories; tap **Hide**
   to take an item off the home screen. Hidden items stay in the Sheet (`hidden` = TRUE) and can be

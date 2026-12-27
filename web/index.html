@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=9">
+  <link rel="stylesheet" href="styles.css?v=10">
   <script>
     // Runs before the app: if anything fails, show the error and a reset button instead of a dead page.
     window.resetApp = function () {
@@ -93,6 +93,15 @@
 
   <main id="list" class="list"></main>
 
+  <div id="select-bar" class="select-bar" hidden>
+    <button id="sel-cancel" class="icon-btn" aria-label="Cancel selection">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <span id="sel-count" class="sel-count">1 selected</span>
+    <button id="sel-all" class="btn ghost">Select all</button>
+    <button id="sel-action" class="btn primary">Hide</button>
+  </div>
+
   <button id="btn-add" class="fab" aria-label="Add item">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
   </button>
@@ -153,6 +162,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/Sortable.min.js"></script>
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

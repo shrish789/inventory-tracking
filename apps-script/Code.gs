@@ -90,6 +90,8 @@ function handle(req) {
         return json({ ok: true });
       case 'setHidden':
         return json({ ok: true, item: withLock(() => setHidden(String(req.id), !!req.hidden, who)) });
+      case 'setHiddenMany':
+        return json({ ok: true, items: withLock(() => setHiddenMany(req.ids || [], !!req.hidden, who)) });
       case 'reorder':
         withLock(() => reorder(req.ids || [], req.categoryOrder));
         return json({ ok: true });
@@ -298,6 +300,32 @@ function setHidden(id, hidden, who) {
   const item = rowToItem(row, cols);
   logHistory(who, hidden ? 'hide' : 'unhide', item.name, '');
   return item;
+}
+
+/** Hides or unhides several items in one go. */
+function setHiddenMany(ids, hidden, who) {
+  const sh = itemsSheet();
+  const { cols, width } = columns(sh);
+  const last = sh.getLastRow();
+  if (last < 2 || !ids.length) return [];
+  const want = new Set(ids.map(String));
+  const rows = sh.getRange(2, 1, last - 1, width).getValues();
+  const hiddenRange = sh.getRange(2, cols.hidden, last - 1, 1);
+  const hiddenVals = hiddenRange.getValues();
+  const changed = [];
+  rows.forEach((r, i) => {
+    if (!want.has(String(r[cols.id - 1]))) return;
+    hiddenVals[i][0] = hidden ? true : '';
+    r[cols.hidden - 1] = hiddenVals[i][0];
+    changed.push(rowToItem(r, cols));
+  });
+  hiddenRange.setValues(hiddenVals);
+  if (changed.length) {
+    logHistory(who, hidden ? 'hide' : 'unhide',
+      changed.length === 1 ? changed[0].name : changed.length + ' items',
+      changed.map(i => i.name).join(', ').slice(0, 500));
+  }
+  return changed;
 }
 
 /** Saves a custom order: ids in display order, plus (optionally) the order of categories. */

@@ -65,6 +65,9 @@ const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
 let editingId = null;
 let loading = false;
 let arranging = false;
+let selecting = false;          // press-and-hold selection mode
+const selected = new Set();     // ids picked in selection mode
+let shownIds = [];              // ids currently listed (for "Select all")
 let arrangeChanged = false;
 let sortables = [];
 
@@ -290,14 +293,17 @@ function itemHTML(i, showCategory) {
     showCategory && i.category ? `<span>${esc(i.category)}</span>` : '',
     isLow(i) ? '<span class="badge bad">Low</span>' : '',
   ].filter(Boolean).join('');
-  const right = i.hidden
+  const sel = selecting && selected.has(i.id);
+  const right = selecting
+    ? `<span class="check${sel ? ' on' : ''}" aria-hidden="true">${sel ? '✓' : ''}</span>`
+    : i.hidden
     ? `<button class="btn small-btn" data-act="unhide">Unhide</button>`
     : `<div class="qty">
         <button data-act="dec" aria-label="Decrease ${esc(i.name)}">−</button>
         <span class="qty-val${isLow(i) ? ' low' : ''}">${esc(i.quantity)}${i.unit ? `<small>${esc(i.unit)}</small>` : ''}</span>
         <button data-act="inc" aria-label="Increase ${esc(i.name)}">+</button>
       </div>`;
-  return `<li class="item" data-id="${esc(i.id)}">
+  return `<li class="item${sel ? ' selected' : ''}" data-id="${esc(i.id)}">
     <button class="item-main" data-act="edit">
       <span class="item-name">${esc(i.name)}</span>
       ${meta ? `<span class="item-meta">${meta}</span>` : ''}
@@ -326,7 +332,12 @@ function render() {
   if (arranging) return renderArrange();
   $('#controls').hidden = false;
   $('#arrange-bar').hidden = true;
-  $('#btn-add').hidden = false;
+  $('#btn-add').hidden = selecting;
+  $('#select-bar').hidden = !selecting;
+  if (selecting) {
+    $('#sel-count').textContent = `${selected.size} selected`;
+    $('#sel-action').textContent = view.tab === 'hidden' ? 'Unhide' : 'Hide';
+  }
 
   const visible = items.filter(i => !i.hidden);
   $('#count-all').textContent = visible.length || '';
@@ -360,6 +371,7 @@ function render() {
   const list = base.filter(i =>
     (!q || [i.name, i.category, i.notes].join(' ').toLowerCase().includes(q)) &&
     (!view.cats.size || view.cats.has(i.category)));
+  shownIds = list.map(i => i.id);
 
   if (!list.length) {
     $('#list').innerHTML = `<p class="empty">${
@@ -422,6 +434,7 @@ function renderArrange() {
 
 function startArrange() {
   flushAll();
+  exitSelect();
   setCatsPanel(false);
   arranging = true;
   arrangeChanged = false;
@@ -634,6 +647,12 @@ async function saveSettings(e) {
 /* ---------- events ---------- */
 
 $('#list').addEventListener('click', async e => {
+  if (suppressClick) { suppressClick = false; e.preventDefault(); return; }  // click that ended a long-press
+  if (selecting) {
+    const li = e.target.closest('.item[data-id]');
+    if (li) toggleSelect(li.dataset.id);
+    return;
+  }
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   if (btn.dataset.act === 'starter') { addStarterItems(); return; }
@@ -659,8 +678,91 @@ $('#list').addEventListener('click', async e => {
 $('#search').addEventListener('input', e => { view.q = e.target.value; render(); });
 $('.tabs').addEventListener('click', e => {
   const t = e.target.closest('.tab');
-  if (t) { view.tab = t.dataset.tab; render(); }
+  if (t) { view.tab = t.dataset.tab; exitSelect(); render(); }
 });
+
+/* ---------- press and hold to select ---------- */
+
+const HOLD_MS = 500;
+let holdTimer = null;
+let holdStart = null;
+let suppressClick = false;
+
+function cancelHold() { clearTimeout(holdTimer); holdTimer = null; }
+
+$('#list').addEventListener('pointerdown', e => {
+  suppressClick = false;
+  if (arranging) return;
+  const li = e.target.closest('.item[data-id]');
+  if (!li || (!selecting && e.target.closest('.qty button, [data-act="unhide"]'))) return;
+  holdStart = { x: e.clientX, y: e.clientY };
+  cancelHold();
+  holdTimer = setTimeout(() => {
+    holdTimer = null;
+    suppressClick = true;
+    if (navigator.vibrate) navigator.vibrate(30);
+    if (!selecting) { flushAll(); selecting = true; selected.clear(); }
+    toggleSelect(li.dataset.id);
+  }, HOLD_MS);
+});
+$('#list').addEventListener('pointermove', e => {
+  if (holdTimer && holdStart && Math.hypot(e.clientX - holdStart.x, e.clientY - holdStart.y) > 10) cancelHold();
+});
+['pointerup', 'pointercancel'].forEach(t => $('#list').addEventListener(t, cancelHold));
+window.addEventListener('scroll', cancelHold, { passive: true });
+// Stop the phone's own long-press menu (copy text, etc.) on items.
+$('#list').addEventListener('contextmenu', e => { if (e.target.closest('.item')) e.preventDefault(); });
+
+function toggleSelect(id) {
+  if (selected.has(id)) selected.delete(id); else selected.add(id);
+  if (!selected.size) selecting = false;
+  render();
+}
+function exitSelect() {
+  selecting = false;
+  selected.clear();
+}
+
+async function applySelection() {
+  const hide = view.tab !== 'hidden';
+  const ids = [...selected];
+  exitSelect();
+  if (!ids.length) { render(); return; }
+  const before = new Map(ids.map(id => [id, items.find(i => i.id === id)?.hidden]));
+  ids.forEach(id => { const it = items.find(i => i.id === id); if (it) it.hidden = hide; });
+  persist();
+  render();
+  try {
+    try {
+      const { items: saved } = await api('setHiddenMany', { ids, hidden: hide });
+      saved.map(normalize).forEach(upsert);
+    } catch (err) {
+      if (!/out of date/.test(err.message)) throw err;
+      // Older Apps Script without bulk support: one request per item.
+      for (const id of ids) {
+        const { item } = await api('setHidden', { id, hidden: hide });
+        upsert(normalize(item));
+      }
+    }
+    persist();
+    render();
+    toast(`${ids.length} item${ids.length === 1 ? '' : 's'} ${hide ? 'hidden' : 'back on the home screen'}`);
+  } catch (err) {
+    ids.forEach(id => { const it = items.find(i => i.id === id); if (it) it.hidden = before.get(id); });
+    persist();
+    render();
+    toast('Not saved: ' + err.message, true);
+  }
+}
+
+$('#sel-cancel').addEventListener('click', () => { exitSelect(); render(); });
+$('#sel-all').addEventListener('click', () => {
+  const all = shownIds.every(id => selected.has(id));
+  if (all) shownIds.forEach(id => selected.delete(id)); else shownIds.forEach(id => selected.add(id));
+  if (!selected.size) selecting = false;
+  render();
+});
+$('#sel-action').addEventListener('click', applySelection);
 function setCatsPanel(open) {
   $('#cats-panel').hidden = !open;
   $('#btn-cats').setAttribute('aria-expanded', String(open));
