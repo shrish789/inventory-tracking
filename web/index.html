@@ -12,7 +12,30 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=8">
+  <link rel="stylesheet" href="styles.css?v=9">
+  <script>
+    // Runs before the app: if anything fails, show the error and a reset button instead of a dead page.
+    window.resetApp = function () {
+      ['inv.items', 'inv.view', 'inv.catorder', 'inv.synced'].forEach(function (k) { localStorage.removeItem(k); });
+      var done = function () { location.reload(); };
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+        navigator.serviceWorker.getRegistrations()
+          .then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); })
+          .then(function () { return window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }) : null; })
+          .then(done, done);
+      } else { done(); }
+    };
+    window.showFatal = function (msg) {
+      var el = document.getElementById('list');
+      if (!el) return;
+      el.innerHTML = '<div class="empty error-box">Something went wrong: ' +
+        String(msg).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) +
+        '<br><br><button class="btn primary" onclick="resetApp()">Reset app</button>' +
+        '<p class="small">Reset clears this phone\'s saved copy and reloads. Your Sheet and settings are kept.</p></div>';
+    };
+    window.addEventListener('error', function (e) { showFatal(e.message || 'unknown error'); });
+    window.addEventListener('unhandledrejection', function (e) { showFatal((e.reason && e.reason.message) || String(e.reason)); });
+  </script>
 </head>
 <body>
   <header class="topbar">
@@ -130,6 +153,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/Sortable.min.js"></script>
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>

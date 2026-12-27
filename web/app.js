@@ -53,7 +53,7 @@ const STORE = {
 
 let cfg = readJSON(STORE.cfg, {}) || {};
 let categoryOrder = readJSON(STORE.catOrder, []) || [];
-let items = (readJSON(STORE.items, []) || []).map(normalize);
+let items = [];   // loaded at startup (bottom of file), once all helpers exist
 const savedView = readJSON(STORE.view, {}) || {};
 const view = {
   q: '',
@@ -153,13 +153,6 @@ function toast(msg, isError = false) {
   toastTimer = setTimeout(() => el.classList.remove('show'), isError ? 4000 : 2000);
 }
 
-// If anything breaks, say so on screen instead of showing a blank page.
-function showFatal(msg) {
-  const el = document.getElementById('list');
-  if (el) el.innerHTML = `<p class="empty error-box">Something went wrong: ${esc(msg)}<br><br>Close and reopen the app. If it keeps happening, send this message to whoever maintains the app.</p>`;
-}
-window.addEventListener('error', e => showFatal(e.message || 'unknown error'));
-window.addEventListener('unhandledrejection', e => showFatal((e.reason && e.reason.message) || String(e.reason)));
 
 /* ---------- API ---------- */
 
@@ -342,6 +335,11 @@ function render() {
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === view.tab));
   $('#sort').value = view.sort;
 
+  // Forget ticked categories that no item uses any more (e.g. after renaming categories).
+  const known = new Set(items.map(i => i.category));
+  [...view.cats].forEach(c => { if (!known.has(c)) view.cats.delete(c); });
+  saveView();
+
   // Category filter: categories present in this tab (with counts), plus any still ticked.
   const base = tabItems();
   const counts = {};
@@ -368,7 +366,8 @@ function render() {
       !cfg.apiUrl ? 'Open Settings (⚙) to connect your Google Sheet.'
       : view.tab === 'hidden' && !base.length ? 'No hidden items. Use “Arrange &amp; hide” to hide items you don’t need.'
       : !items.length ? 'No items yet. Tap + to add your first one, or<br><br><button class="btn primary" data-act="starter">Add starter items</button>'
-      : 'Nothing matches.'}</p>`;
+      : view.cats.size || view.q ? 'Nothing matches your search or category filter.<br><br><button class="btn" data-act="clear-filters">Clear filters</button>'
+      : 'Nothing here.'}</p>`;
     return;
   }
 
@@ -638,6 +637,9 @@ $('#list').addEventListener('click', async e => {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   if (btn.dataset.act === 'starter') { addStarterItems(); return; }
+  if (btn.dataset.act === 'clear-filters') {
+    view.cats.clear(); view.q = ''; $('#search').value = ''; saveView(); render(); return;
+  }
   const li = btn.closest('.item');
   const id = li.dataset.id;
   const act = btn.dataset.act;
@@ -708,6 +710,11 @@ window.addEventListener('online', () => refresh(true));
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+try {
+  items = (readJSON(STORE.items, []) || []).map(normalize);
+} catch {
+  items = [];   // unreadable saved copy: start empty, the Sheet will refill it
 }
 render();
 renderSync();

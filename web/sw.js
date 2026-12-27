@@ -1,12 +1,12 @@
 // Network-first cache for the app shell, so updates show up immediately when online
 // and the app still opens offline. API calls (script.google.com) are never cached.
-const CACHE = 'inventory-v8';
+const CACHE = 'inventory-v9';
 const SHELL = [
   './',
   'index.html',
-  'styles.css?v=8',
+  'styles.css?v=9',
   'vendor/Sortable.min.js',
-  'app.js?v=8',
+  'app.js?v=9',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',
@@ -38,6 +38,7 @@ self.addEventListener('fetch', event => {
         }
         return res;
       })
-      .catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('index.html')))
+      // Offline: serve the cached copy. Only page loads fall back to index.html, never scripts.
+      .catch(() => caches.match(req).then(r => r || (req.mode === 'navigate' ? caches.match('index.html') : Response.error())))
   );
 });
