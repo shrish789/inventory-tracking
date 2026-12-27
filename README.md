@@ -1,0 +1,64 @@
+# Home Inventory
+
+A phone-friendly inventory app for the two of us. Data lives in a Google Sheet; the app is a
+PWA (installable website) that works on iPhone and Android.
+
+```
+apps-script/Code.gs   → paste into the Sheet's Apps Script (the API)
+web/                  → the website; host it anywhere static (GitHub Pages etc.)
+```
+
+## 1. Create the Sheet and API (≈5 min, once)
+
+Do this while signed in to the **shared Google account**.
+
+1. Create a new Google Sheet, e.g. "Home Inventory".
+2. **Extensions → Apps Script**. Delete the sample code, paste all of `apps-script/Code.gs`, save.
+3. Select `setup` in the function dropdown → **Run** → approve permissions
+   ("Google hasn't verified this app" → Advanced → Go to … — it's your own script).
+   Open the **Execution log** and copy the **API key**.
+4. (Optional, recommended) Run `installDailyTrigger` → a daily 8am email to the shared account
+   when anything is low or expiring within 7 days.
+5. **Deploy → New deployment** → type **Web app**
+   - Execute as: **Me**
+   - Who has access: **Anyone** (the API key is what protects it)
+   - Deploy, then copy the **Web app URL** (ends with `/exec`).
+
+> Changed `Code.gs` later? Use **Deploy → Manage deployments → ✏️ → Version: New version**.
+> That keeps the same URL. ("New deployment" would create a new URL.)
+
+## 2. Host the website (free)
+
+Easiest: **GitHub Pages**
+1. Create a GitHub repo and push this folder.
+2. Repo **Settings → Pages** → Source: *Deploy from a branch* → branch `main`, folder `/ (root)`.
+3. Your app is at `https://<user>.github.io/<repo>/web/`.
+
+The code contains no secrets (the URL and key are typed in on each phone), so a public repo is fine.
+Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
+
+## 3. Install on each phone
+
+1. Open the site: **Safari** on iPhone, **Chrome** on Android.
+2. Settings opens automatically → paste the API URL, API key, and your own first name
+   (different on each phone — this is what shows in the **History** tab of the Sheet).
+3. Add to home screen:
+   - iPhone: Share button → **Add to Home Screen**
+   - Android: ⋮ menu → **Add to Home screen / Install app**
+
+## Using it
+
+- **+ / −** on an item changes quantity instantly; quick taps are batched and synced.
+  Both phones see changes when the app is reopened or ↻ is tapped.
+- Tap an item to edit, set **Alert below** (low-stock threshold), expiry date, barcode, notes.
+- **Barcode icon** (top): scan a product — opens the matching item, or starts a new one.
+- Tabs: **Low stock**, **Expiring** (within 7 days / expired). Filter by location and category.
+- You can edit the **Items** sheet directly too (e.g. bulk-add rows from a laptop). Keep the header
+  row; leave `id` blank for new rows — the app fills it in on the next refresh.
+
+## Notes
+
+- Changes made at the same moment on both phones are safe for +/− (the server adds the change to
+  the current value). For full edits, the last save wins.
+- Lost the key? Run `showApiKey`. Want a new key? Run `rotateApiKey` and re-enter it on both phones.
+- Local test: `cd web && python3 -m http.server 8000` → http://localhost:8000
