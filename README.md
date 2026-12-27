@@ -55,6 +55,9 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
   daily trigger is on) when the quantity goes below it.
 - Tabs: **All**, **Low stock**, **Hidden**. The **Categories** dropdown filters the list — tick several to
   combine them, **Show all** to clear.
+- **Delete** keeps the row in the Sheet with `is_deleted` = TRUE (who/when in `updated_by` /
+  `updated_at`), so history is preserved; the app ignores those rows. To restore an item, clear its
+  `is_deleted` cell. **Hide** is for items you may need again — they stay visible in the Hidden tab.
 - **Press and hold** an item to select it, then tap (or hold) more items; the bar at the bottom
   hides them all at once (**Unhide** in the Hidden tab). **Select all** picks everything listed.
 - **Sort**: inside each category, items are sorted by **quantity (low to high)** by default.
@@ -73,7 +76,7 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
 - The backend finds columns by their **header name** (row 1), not position. You can reorder columns,
   delete ones the app doesn't use and add your own — the app leaves unknown columns alone. Don't
   rename these headers: `id`, `name`, `category`, `quantity`, `unit`, `min_qty`, `notes`, `hidden`,
-  `sort_order`, `updated_at`, `updated_by` (missing ones are re-added automatically).
+  `sort_order`, `is_deleted`, `updated_at`, `updated_by` (missing ones are re-added automatically).
 
 ## Notes
 

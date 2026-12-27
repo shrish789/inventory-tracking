@@ -17,7 +17,7 @@ const HISTORY_SHEET = 'History';
 // Columns the app reads and writes. Any other columns in the sheet are left untouched.
 const FIELDS = [
   'id', 'name', 'category', 'quantity', 'unit', 'min_qty', 'notes',
-  'hidden', 'sort_order', 'updated_at', 'updated_by',
+  'hidden', 'sort_order', 'is_deleted', 'updated_at', 'updated_by',
 ];
 
 /* ---------- one-time setup ---------- */
@@ -190,16 +190,18 @@ function readItems() {
   }
 
   return rows
-    .filter(r => r[idIdx] !== '' && String(r[nameIdx]).trim() !== '')
+    .filter(r => r[idIdx] !== '' && String(r[nameIdx]).trim() !== '' && !isTrue(r[cols.is_deleted - 1]))
     .map(r => rowToItem(r, cols, tz));
 }
 
+/** Row number of a live (not deleted) item, or -1. */
 function findRow(sh, cols, id) {
   const last = sh.getLastRow();
   if (last < 2) return -1;
   const ids = sh.getRange(2, cols.id, last - 1, 1).getValues();
+  const deleted = sh.getRange(2, cols.is_deleted, last - 1, 1).getValues();
   for (let i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]) === id) return i + 2;
+    if (String(ids[i][0]) === id && !isTrue(deleted[i][0])) return i + 2;
   }
   return -1;
 }
@@ -280,13 +282,20 @@ function adjustItem(id, delta, who) {
   return item;
 }
 
+/**
+ * Soft delete: the row stays in the sheet with is_deleted = TRUE (and who/when in
+ * updated_by / updated_at), so history is kept. The app ignores deleted rows.
+ * To restore an item, clear its is_deleted cell in the sheet.
+ */
 function deleteItem(id, who) {
   const sh = itemsSheet();
   const { cols } = columns(sh);
   const r = findRow(sh, cols, id);
-  if (r < 0) return; // already gone
+  if (r < 0) return; // already deleted
   const name = sh.getRange(r, cols.name).getValue();
-  sh.deleteRow(r);
+  sh.getRange(r, cols.is_deleted).setValue(true);
+  sh.getRange(r, cols.updated_at).setValue(new Date());
+  sh.getRange(r, cols.updated_by).setValue(who);
   logHistory(who, 'delete', name, '');
 }
 
@@ -314,7 +323,7 @@ function setHiddenMany(ids, hidden, who) {
   const hiddenVals = hiddenRange.getValues();
   const changed = [];
   rows.forEach((r, i) => {
-    if (!want.has(String(r[cols.id - 1]))) return;
+    if (!want.has(String(r[cols.id - 1])) || isTrue(r[cols.is_deleted - 1])) return;
     hiddenVals[i][0] = hidden ? true : '';
     r[cols.hidden - 1] = hiddenVals[i][0];
     changed.push(rowToItem(r, cols));
@@ -369,8 +378,12 @@ function addMany(list, who) {
   const sh = itemsSheet();
   const { cols, width } = columns(sh);
   const last = sh.getLastRow();
-  const existing = new Set(last < 2 ? [] : sh.getRange(2, cols.name, last - 1, 1).getValues()
-    .map(r => String(r[0]).trim().toLowerCase()));
+  const existing = new Set();
+  if (last >= 2) {
+    const names = sh.getRange(2, cols.name, last - 1, 1).getValues();
+    const deleted = sh.getRange(2, cols.is_deleted, last - 1, 1).getValues();
+    names.forEach((r, i) => { if (!isTrue(deleted[i][0])) existing.add(String(r[0]).trim().toLowerCase()); });
+  }
   let order = nextSortOrder(sh, cols);
   const now = new Date();
   const rows = [];

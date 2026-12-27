@@ -566,7 +566,7 @@ async function saveItem(e) {
 
 async function deleteItem() {
   const item = items.find(i => i.id === editingId);
-  if (!item || !confirm(`Delete "${item.name}" permanently?\n\nTip: use Hide instead if you might need it again.`)) return;
+  if (!item || !confirm(`Delete "${item.name}"?\n\nIt disappears from the app. The Sheet keeps the row (marked is_deleted = TRUE) for history.\n\nTip: use Hide instead if you might need it again.`)) return;
   const btn = $('#btn-delete');
   btn.disabled = true;
   try {
