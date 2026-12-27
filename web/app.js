@@ -45,6 +45,8 @@ const MIN_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 50];
 /* ---------- state ---------- */
 
 const $ = (sel, el = document) => el.querySelector(sel);
+const SORTS_LIST = ['qty-asc', 'qty-desc', 'custom', 'az', 'low', 'recent'];
+const FLAT_SORTS = ['low', 'recent'];   // these show one list across categories
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const STORE = {
   cfg: 'inv.cfg', items: 'inv.items', synced: 'inv.synced',
@@ -59,7 +61,9 @@ const view = {
   q: '',
   tab: 'all',                                  // all | low | hidden
   cats: new Set(savedView.cats || []),         // categories ticked in the filter (empty = all)
-  sort: savedView.sort || 'custom',            // custom | az | low | qty | recent
+  // Within each category, quantity (lowest first) is the default sort. Older saved
+  // choices (before v2) are reset so everyone gets the new default once.
+  sort: (savedView.v === 2 && SORTS_LIST.includes(savedView.sort)) ? savedView.sort : 'qty-asc',
 };
 const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
 let editingId = null;
@@ -75,7 +79,7 @@ function readJSON(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 }
 function persist() { localStorage.setItem(STORE.items, JSON.stringify(items)); }
-function saveView() { localStorage.setItem(STORE.view, JSON.stringify({ cats: [...view.cats], sort: view.sort })); }
+function saveView() { localStorage.setItem(STORE.view, JSON.stringify({ v: 2, cats: [...view.cats], sort: view.sort })); }
 function saveCategoryOrder(order) {
   categoryOrder = Array.isArray(order) ? order.map(String) : [];
   localStorage.setItem(STORE.catOrder, JSON.stringify(categoryOrder));
@@ -142,7 +146,8 @@ const SORTS = {
   custom: (a, b) => orderVal(a) - orderVal(b) || byName(a, b),
   az: byName,
   low: (a, b) => isLow(b) - isLow(a) || a.quantity - b.quantity || byName(a, b),
-  qty: (a, b) => b.quantity - a.quantity || byName(a, b),
+  'qty-asc': (a, b) => a.quantity - b.quantity || byName(a, b),
+  'qty-desc': (a, b) => b.quantity - a.quantity || byName(a, b),
   recent: (a, b) => b.updated_at.localeCompare(a.updated_at) || byName(a, b),
 };
 
@@ -222,7 +227,7 @@ function bump(id, delta) {
   if (next < 0) return;
   item.quantity = next;
   persist();
-  render();
+  updateRow(item);   // update in place; re-sort shortly after tapping stops
 
   const p = pending[id] || (pending[id] = { delta: 0 });
   p.delta = round(p.delta + delta);
@@ -246,7 +251,22 @@ async function flush(id) {
     toast('Not saved: ' + err.message, true);
   }
   persist();
-  render();
+  const item = items.find(i => i.id === id);
+  if (item) updateRow(item);
+  scheduleResort();
+}
+
+/** Redraws one row where it is, so items don't jump while you tap +/−. */
+let resortTimer = null;
+function updateRow(item) {
+  const li = $(`#list .item[data-id="${CSS.escape(item.id)}"]`);
+  if (!li || arranging) { render(); return; }
+  li.outerHTML = itemHTML(item, FLAT_SORTS.includes(view.sort));
+  scheduleResort();
+}
+function scheduleResort() {
+  clearTimeout(resortTimer);
+  resortTimer = setTimeout(() => { if (!selecting && !arranging) render(); }, 1500);
 }
 const flushAll = () => Object.keys(pending).forEach(flush);
 
@@ -383,8 +403,8 @@ function render() {
     return;
   }
 
-  const sort = SORTS[view.sort] || SORTS.custom;
-  if (view.sort === 'custom' || view.sort === 'az') {
+  const sort = SORTS[view.sort] || SORTS['qty-asc'];
+  if (!FLAT_SORTS.includes(view.sort)) {   // grouped by category, sorted inside each group
     $('#list').innerHTML = groupByCategory(list).map(([cat, rows]) =>
       `<section class="group"><h3>${esc(cat || 'Uncategorized')}</h3><ul>${rows.sort(sort).map(i => itemHTML(i, false)).join('')}</ul></section>`
     ).join('');

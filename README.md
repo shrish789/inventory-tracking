@@ -57,7 +57,9 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
   combine them, **Show all** to clear.
 - **Press and hold** an item to select it, then tap (or hold) more items; the bar at the bottom
   hides them all at once (**Unhide** in the Hidden tab). **Select all** picks everything listed.
-- **Sort**: My order, A–Z, Low stock first, Highest quantity, Recently updated.
+- **Sort**: inside each category, items are sorted by **quantity (low to high)** by default.
+  Also: Quantity high to low, My order, A–Z, Low stock first, Recently updated. While you tap +/−,
+  rows stay put and re-sort about 1.5 seconds after you stop.
 - **Arrange & hide**: drag ≡ to reorder items within a category, or whole categories; tap **Hide**
   to take an item off the home screen. Hidden items stay in the Sheet (`hidden` = TRUE) and can be
   brought back from the **Hidden** tab. Your order is shared by both phones.
