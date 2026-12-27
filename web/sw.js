@@ -1,12 +1,12 @@
 // Network-first cache for the app shell, so updates show up immediately when online
 // and the app still opens offline. API calls (script.google.com) are never cached.
-const CACHE = 'inventory-v6';
+const CACHE = 'inventory-v7';
 const SHELL = [
   './',
   'index.html',
-  'styles.css?v=6',
+  'styles.css?v=7',
   'vendor/Sortable.min.js',
-  'app.js?v=6',
+  'app.js?v=7',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',

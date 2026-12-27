@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=6">
+  <link rel="stylesheet" href="styles.css?v=7">
 </head>
 <body>
   <header class="topbar">
@@ -102,6 +102,10 @@
       <label>API key<input name="apiKey" required autocapitalize="off" spellcheck="false"></label>
       <label>Your name<input name="who" required maxlength="40" placeholder="Shown in the History tab"></label>
       <p class="muted small">These are saved on this device only. Get the URL and key from the Apps Script setup.</p>
+      <div class="starter">
+        <button type="button" id="btn-starter" class="btn">Add starter items</button>
+        <span class="hint">Adds a ready-made vegetarian household list (quantity 0, alerts off). Items you already have are skipped.</span>
+      </div>
       <div class="actions">
         <span class="spacer"></span>
         <button type="button" class="btn" data-close>Cancel</button>
@@ -113,6 +117,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/Sortable.min.js"></script>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

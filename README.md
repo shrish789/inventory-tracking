@@ -59,6 +59,9 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
 - **Arrange & hide**: drag ≡ to reorder items within a category, or whole categories; tap **Hide**
   to take an item off the home screen. Hidden items stay in the Sheet (`hidden` = TRUE) and can be
   brought back from the **Hidden** tab. Your order is shared by both phones.
+- **Settings → Add starter items** adds a ready-made vegetarian household list (quantity 0, alerts
+  off), skipping names you already have. Edit `STARTER_ITEMS` in `web/app.js` to change it.
+- Unit is optional ("No unit").
 - Choices for Category, Unit and Minimum quantity are the `CATEGORIES`, `UNITS` and `MIN_LEVELS`
   lists at the top of `web/app.js`. Spellings are matched ignoring case ("Pcs" = "pcs").
 - You can edit the **Items** sheet directly too (e.g. bulk-add rows from a laptop). Keep the header

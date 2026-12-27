@@ -3,10 +3,42 @@
 /* ---------- configuration (edit these lists to change the choices) ---------- */
 
 const CATEGORIES = [
-  'Groceries', 'Fruits & Vegetables', 'Dairy', 'Snacks', 'Beverages', 'Spices & Masala',
-  'Cleaning', 'Toiletries', 'Medicines', 'Household', 'Stationery', 'Electronics', 'Other',
+  'Vegetables', 'Fruits', 'Dairy', 'Staples', 'Dals & Pulses', 'Spices & Masala', 'Oils & Ghee',
+  'Snacks & Breakfast', 'Beverages', 'Cleaning', 'Toiletries', 'Medicines', 'Household', 'Other',
 ];
-const UNITS = ['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'packet', 'box', 'bottle', 'dozen'];
+const UNITS = ['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'packet', 'box', 'bottle', 'dozen', 'bunch'];
+
+// Starter items (Settings > Add starter items). Added with quantity 0 and alerts off;
+// names you already have are skipped. Format: category -> [[name, unit], ...]
+const STARTER_ITEMS = {
+  'Vegetables': [['Onion', 'kg'], ['Potato', 'kg'], ['Tomato', 'kg'], ['Ginger', 'g'], ['Garlic', 'g'],
+    ['Green chillies', 'g'], ['Coriander leaves', 'bunch'], ['Curry leaves', 'bunch'], ['Lemon', 'pcs'],
+    ['Spinach', 'bunch'], ['Cauliflower', 'pcs'], ['Cabbage', 'pcs'], ['Capsicum', 'pcs'], ['Carrot', 'kg'],
+    ['Lady finger', 'kg'], ['Brinjal', 'kg'], ['Bottle gourd', 'pcs'], ['Green peas', 'kg'],
+    ['Cucumber', 'pcs'], ['Beans', 'kg']],
+  'Fruits': [['Banana', 'dozen'], ['Apple', 'kg'], ['Orange', 'kg'], ['Papaya', 'pcs'],
+    ['Pomegranate', 'pcs'], ['Grapes', 'kg']],
+  'Dairy': [['Milk', 'L'], ['Curd', 'g'], ['Paneer', 'g'], ['High protein paneer', 'g'], ['Butter', 'g'],
+    ['Cheese slices', 'pack'], ['Fresh cream', 'ml']],
+  'Staples': [['Atta', 'kg'], ['Rice', 'kg'], ['Basmati rice', 'kg'], ['Besan', 'kg'], ['Sooji', 'kg'],
+    ['Poha', 'kg'], ['Maida', 'kg'], ['Sugar', 'kg'], ['Monkfruit sweetener', 'g'], ['Jaggery', 'kg'],
+    ['Salt', 'kg']],
+  'Dals & Pulses': [['Toor dal', 'kg'], ['Moong dal', 'kg'], ['Masoor dal', 'kg'], ['Chana dal', 'kg'],
+    ['Urad dal', 'kg'], ['Rajma', 'kg'], ['Kabuli chana', 'kg'], ['Kala chana', 'kg']],
+  'Spices & Masala': [['Turmeric', 'g'], ['Red chilli powder', 'g'], ['Coriander powder', 'g'],
+    ['Cumin seeds', 'g'], ['Mustard seeds', 'g'], ['Garam masala', 'g'], ['Hing', 'g'],
+    ['Kasuri methi', 'g'], ['Black pepper', 'g']],
+  'Oils & Ghee': [['Cooking oil', 'L'], ['Mustard oil', 'L'], ['Ghee', 'L']],
+  'Snacks & Breakfast': [['Bread', 'pack'], ['Biscuits', 'pack'], ['Namkeen', 'pack'], ['Cornflakes', 'box'],
+    ['Oats', 'kg'], ['Jam', 'bottle'], ['Tomato ketchup', 'bottle'], ['Pickle', 'bottle']],
+  'Beverages': [['Tea', 'g'], ['Coffee', 'g']],
+  'Cleaning': [['Dishwash liquid', 'bottle'], ['Detergent', 'kg'], ['Floor cleaner', 'bottle'],
+    ['Toilet cleaner', 'bottle'], ['Garbage bags', 'pack'], ['Scrub pads', 'pcs']],
+  'Toiletries': [['Bath soap', 'pcs'], ['Shampoo', 'bottle'], ['Toothpaste', 'pcs'], ['Toothbrush', 'pcs'],
+    ['Handwash', 'bottle'], ['Toilet roll', 'pcs']],
+  'Medicines': [['Paracetamol', 'pack'], ['ORS', 'packet'], ['Band-aid', 'box'], ['Antiseptic liquid', 'bottle']],
+  'Household': [['Aluminium foil', 'pcs'], ['Cling wrap', 'pcs'], ['Batteries', 'pcs'], ['Matchbox', 'box']],
+};
 // "Minimum quantity" choices for the low-stock alert.
 const MIN_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 50];
 
@@ -327,7 +359,7 @@ function render() {
     $('#list').innerHTML = `<p class="empty">${
       !cfg.apiUrl ? 'Open Settings (⚙) to connect your Google Sheet.'
       : view.tab === 'hidden' && !base.length ? 'No hidden items. Use “Arrange &amp; hide” to hide items you don’t need.'
-      : !items.length ? 'No items yet. Tap + to add your first one.'
+      : !items.length ? 'No items yet. Tap + to add your first one, or<br><br><button class="btn primary" data-act="starter">Add starter items</button>'
       : 'Nothing matches.'}</p>`;
     return;
   }
@@ -431,7 +463,7 @@ function openItem(item = null) {
   form.reset();
   editingId = item ? item.id : null;
   const src = item || {
-    name: '', quantity: 1, unit: 'pcs', notes: '', min_qty: '',
+    name: '', quantity: 1, unit: '', notes: '', min_qty: '',
     category: view.cats.size === 1 ? [...view.cats][0] : '',
   };
 
@@ -520,6 +552,38 @@ async function toggleHideFromForm() {
   render();
 }
 
+/* ---------- starter items ---------- */
+
+function missingStarterItems() {
+  const have = new Set(items.map(i => i.name.trim().toLowerCase()));
+  return Object.entries(STARTER_ITEMS).flatMap(([category, list]) =>
+    list.filter(([name]) => !have.has(name.toLowerCase()))
+      .map(([name, unit]) => ({ name, unit, category, quantity: 0, min_qty: '' })));
+}
+
+async function addStarterItems() {
+  const toAdd = missingStarterItems();
+  if (!toAdd.length) { toast('You already have all the starter items'); return; }
+  if (!confirm(`Add ${toAdd.length} starter items?\n\nThey start at quantity 0 with alerts off. Items you already have are skipped, and you can hide any you don't need.`)) return;
+  const btns = $$('[data-act="starter"], #btn-starter');
+  btns.forEach(b => { b.disabled = true; });
+  try {
+    const { items: added } = await api('addMany', { items: toAdd });
+    added.map(normalize).forEach(upsert);
+    persist();
+    if ($('#dlg-settings').open) $('#dlg-settings').close();
+    view.tab = 'all';
+    view.cats.clear();
+    saveView();
+    render();
+    toast(`Added ${added.length} items`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btns.forEach(b => { b.disabled = false; });
+  }
+}
+
 /* ---------- settings ---------- */
 
 function openSettings() {
@@ -564,6 +628,7 @@ async function saveSettings(e) {
 $('#list').addEventListener('click', async e => {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
+  if (btn.dataset.act === 'starter') { addStarterItems(); return; }
   const li = btn.closest('.item');
   const id = li.dataset.id;
   const act = btn.dataset.act;
@@ -608,6 +673,7 @@ $('#f-alert-on').addEventListener('change', e => setAlertUI(e.target.checked));
 $('#btn-delete').addEventListener('click', deleteItem);
 $('#btn-hide').addEventListener('click', toggleHideFromForm);
 $('#form-settings').addEventListener('submit', saveSettings);
+$('#btn-starter').addEventListener('click', addStarterItems);
 document.addEventListener('click', e => {
   if (e.target.matches('[data-close]')) e.target.closest('dialog').close();
 });
