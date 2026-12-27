@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=17">
+  <link rel="stylesheet" href="styles.css?v=18">
   <script>
     // Runs before the app: if anything fails, show the error and a reset button instead of a dead page.
     window.resetApp = function () {
@@ -148,6 +148,19 @@
     </form>
   </dialog>
 
+  <!-- Add to shopping list -->
+  <dialog id="dlg-pick" class="pick">
+    <h2 tabindex="-1" autofocus>Add to shopping list</h2>
+    <input id="pick-search" type="search" placeholder="Search your items…" autocomplete="off">
+    <div id="pick-list" class="pick-list"></div>
+    <div class="actions">
+      <button type="button" id="pick-new" class="btn ghost">+ New item</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="button" id="pick-done" class="btn primary" disabled>Add</button>
+    </div>
+  </dialog>
+
   <!-- Settings -->
   <dialog id="dlg-settings">
     <form id="form-settings" autocomplete="off">
@@ -182,6 +195,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/Sortable.min.js"></script>
-  <script src="app.js?v=18"></script>
+  <script src="app.js?v=19"></script>
 </body>
 </html>

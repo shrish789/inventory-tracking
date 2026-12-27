@@ -295,3 +295,21 @@ button, .chip, .cat-option { touch-action: manipulation; }   /* no double-tap-zo
 .switch-row .hint { display: block; }
 .select-bar .btn { padding-left: 12px; padding-right: 12px; }
 .sel-count { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- v18: Add to shopping list picker ---------- */
+dialog.pick { display: none; }
+dialog.pick[open] { display: flex; flex-direction: column; gap: 10px; }
+dialog.pick h2 { margin: 0; }
+.pick-list {
+  overflow-y: auto; max-height: calc(100dvh - 260px); min-height: 120px;
+  margin: 0 -8px; padding: 0 8px; overscroll-behavior: contain;
+}
+.pick-list h3 { margin: 12px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.pick-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  border: 0; background: transparent; padding: 8px 4px 8px 8px; border-radius: 10px; min-height: 48px;
+}
+.pick-row.on { background: color-mix(in srgb, var(--accent) 18%, var(--card)); }
+.pick-row .pick-name { flex: 1; min-width: 0; }
+.pick-row .check { margin: 0; }
+.pick-create { margin-top: 8px; padding-left: 8px; }

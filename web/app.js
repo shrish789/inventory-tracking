@@ -47,6 +47,9 @@ const MIN_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 50];
 const $ = (sel, el = document) => el.querySelector(sel);
 const SORTS_LIST = ['qty-asc', 'qty-desc', 'custom', 'az', 'low', 'recent'];
 const FLAT_SORTS = ['low', 'recent'];   // these show one list across categories
+// The shopping list always uses one order: by category (your order), then A–Z.
+const currentSort = () => (view.tab === 'shop' ? 'az' : view.sort);
+const isFlat = () => FLAT_SORTS.includes(currentSort());
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const STORE = {
   cfg: 'inv.cfg', items: 'inv.items', synced: 'inv.synced',
@@ -526,7 +529,7 @@ function updateQty(item) {
     val.classList.toggle('low', isLow(item));
   }
   const main = li.querySelector('.item-main');
-  if (main) main.outerHTML = itemMainHTML(item, FLAT_SORTS.includes(view.sort));
+  if (main) main.outerHTML = itemMainHTML(item, isFlat());
   $('#count-shop').textContent = items.filter(onList).length || '';
 }
 
@@ -592,6 +595,50 @@ function undo(op) {
 }
 
 /* ---------- shopping list ---------- */
+
+// "Add to shopping list" picker (the + button on the Shopping list tab).
+const picked = new Set();
+
+function openPicker() {
+  picked.clear();
+  $('#pick-search').value = '';
+  renderPicker();
+  $('#dlg-pick').showModal();
+  $('#pick-list').scrollTop = 0;
+}
+
+function renderPicker() {
+  const raw = $('#pick-search').value.trim();
+  const q = raw.toLowerCase();
+  const choices = items.filter(i => !i.hidden && !onList(i) && (!q || i.name.toLowerCase().includes(q)));
+  const create = raw
+    ? `<button type="button" class="btn ghost pick-create" data-act="pick-create">+ New item “${esc(raw)}”</button>` : '';
+  $('#pick-list').innerHTML = choices.length
+    ? groupByCategory(choices).map(([cat, rows]) => `<h3>${esc(cat || 'Uncategorized')}</h3>` +
+        rows.sort(byName).map(i => {
+          const on = picked.has(i.id);
+          return `<button type="button" class="pick-row${on ? ' on' : ''}" data-id="${esc(i.id)}">
+            <span class="pick-name">${esc(i.name)}</span>
+            <span class="muted small">${esc(i.quantity)}${i.unit ? ' ' + esc(i.unit) : ''}</span>
+            <span class="check${on ? ' on' : ''}" aria-hidden="true">${on ? '✓' : ''}</span>
+          </button>`;
+        }).join('')).join('') + create
+    : `<p class="muted">${q ? 'No item matches “' + esc(raw) + '”.' : 'All your items are already on the list.'}</p>` + create;
+  updatePickButton();
+}
+
+function updatePickButton() {
+  const n = picked.size;
+  $('#pick-done').textContent = n ? `Add ${n} item${n === 1 ? '' : 's'}` : 'Add';
+  $('#pick-done').disabled = !n;
+}
+
+/** Opens the Add item form with "Need to buy" already on (and the searched name filled in). */
+function newFromPicker() {
+  const name = $('#pick-search').value.trim();
+  $('#dlg-pick').close();
+  openItem(null, { name, to_buy: true });
+}
 
 function shoppingText(list) {
   const date = new Date().toLocaleDateString([], { day: 'numeric', month: 'short' });
@@ -724,6 +771,7 @@ function render() {
   $('#count-shop').textContent = items.filter(onList).length || '';
   $('#count-hidden').textContent = items.filter(i => i.hidden).length || '';
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === view.tab));
+  $('#controls .toolbar').hidden = view.tab === 'shop';   // no sorting / arranging on the shopping list
   $('#sort').value = view.sort;
 
   // Forget ticked categories that no item uses any more (e.g. after renaming categories).
@@ -758,17 +806,17 @@ function render() {
       !cfg.apiUrl ? 'Open Settings (⚙) to connect your Google Sheet.'
       : view.tab === 'hidden' && !base.length ? 'No hidden items. Use “Arrange &amp; hide” to hide items you don’t need.'
       : !items.length ? 'No items yet. Tap + to add your first one, or<br><br><button class="btn primary" data-act="starter">Add starter items</button>'
-      : view.tab === 'shop' && !base.length ? 'Your shopping list is empty.<br><br>Press and hold items and tap <b>Add to list</b>, or turn on <b>Need to buy</b> when editing an item. Items that run low show up here too.'
+      : view.tab === 'shop' && !base.length ? 'Your shopping list is empty.<br><br><button class="btn primary" data-act="pick">Add items</button><br><br>Items that run low show up here too.'
       : view.cats.size || view.q ? 'Nothing matches your search or category filter.<br><br><button class="btn" data-act="clear-filters">Clear filters</button>'
       : 'Nothing here.'}</p>`;
     return;
   }
 
-  const sort = SORTS[view.sort] || SORTS['qty-asc'];
+  const sort = SORTS[currentSort()] || SORTS['qty-asc'];
   const shareBar = view.tab === 'shop' && !selecting
     ? `<div class="share-bar"><span>${list.length} item${list.length === 1 ? '' : 's'} to buy</span>
         <button class="btn primary small-btn" data-act="share">Share shopping list</button></div>` : '';
-  if (!FLAT_SORTS.includes(view.sort)) {   // grouped by category, sorted inside each group
+  if (!isFlat()) {   // grouped by category, sorted inside each group
     $('#list').innerHTML = shareBar + groupByCategory(list).map(([cat, rows]) =>
       `<section class="group"><h3>${esc(cat || 'Uncategorized')}</h3><ul>${rows.sort(sort).map(i => itemHTML(i, false)).join('')}</ul></section>`
     ).join('');
@@ -1053,6 +1101,7 @@ $('#list').addEventListener('click', e => {
   if (!btn) return;
   if (btn.dataset.act === 'starter') { addStarterItems(); return; }
   if (btn.dataset.act === 'share') { shareList(); return; }
+  if (btn.dataset.act === 'pick') { openPicker(); return; }
   if (btn.dataset.act === 'clear-filters') {
     view.cats.clear(); view.q = ''; $('#search').value = ''; saveView(); render(); return;
   }
@@ -1160,7 +1209,26 @@ $('#sort').addEventListener('change', e => { view.sort = e.target.value; saveVie
 $('#btn-arrange').addEventListener('click', startArrange);
 $('#btn-arrange-done').addEventListener('click', finishArrange);
 
-$('#btn-add').addEventListener('click', () => openItem());
+$('#btn-add').addEventListener('click', () => (view.tab === 'shop' ? openPicker() : openItem()));
+$('#pick-search').addEventListener('input', renderPicker);
+$('#pick-list').addEventListener('click', e => {
+  const create = e.target.closest('[data-act="pick-create"]');
+  if (create) { newFromPicker(); return; }
+  const row = e.target.closest('.pick-row');
+  if (!row) return;
+  const id = row.dataset.id;
+  if (picked.has(id)) picked.delete(id); else picked.add(id);
+  row.classList.toggle('on', picked.has(id));
+  row.querySelector('.check').textContent = picked.has(id) ? '✓' : '';
+  row.querySelector('.check').classList.toggle('on', picked.has(id));
+  updatePickButton();
+});
+$('#pick-new').addEventListener('click', newFromPicker);
+$('#pick-done').addEventListener('click', () => {
+  const ids = [...picked].filter(id => items.some(i => i.id === id));
+  $('#dlg-pick').close();
+  if (ids.length) setToBuy(ids, true);
+});
 $('#btn-refresh').addEventListener('click', () => { flushAll(); refresh(); });
 $('#btn-settings').addEventListener('click', openSettings);
 

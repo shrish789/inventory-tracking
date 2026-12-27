@@ -56,8 +56,10 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
   it (the top line says e.g. "Offline · 3 changes waiting to sync"). Waiting changes are kept even
   if you close the app, and are sent in order when the connection is back. A change is never
   applied twice, even if the reply from Google got lost.
-- **Shopping list** tab: items marked **Need to buy** plus anything running low. Mark items by
-  pressing and holding them → **Add to list**, or with the **Need to buy** switch when editing.
+- **Shopping list** tab: items marked **Need to buy** plus anything running low, always grouped
+  by category (your order) and A–Z. Add items with the **+** button on this tab (search and tick
+  existing items, or **+ New item**), by pressing and holding items → **Add to list**, or with the
+  **Need to buy** switch when editing.
   Tapping **+** on an item takes it off the list (you bought it). **Share shopping list** sends the
   list (grouped by category, respecting the category filter) to WhatsApp, Notes, etc.; where sharing
   isn't available, it copies it. Stored in the `to_buy` column.
