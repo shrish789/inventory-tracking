@@ -33,7 +33,7 @@ Do this while signed in to the **shared Google account**.
 
 Easiest: **GitHub Pages**
 1. Create a GitHub repo and push this folder.
-2. Repo **Settings → Pages** → Source: *Deploy from a branch* → branch `main`, folder `/ (root)`.
+2. Repo **Settings → Pages** → Source: *Deploy from a branch* → branch `master`, folder `/ (root)`.
 3. Your app is at `https://<user>.github.io/<repo>/` (redirects to `/web/`).
 
 The code contains no secrets (the URL and key are typed in on each phone), so a public repo is fine.
