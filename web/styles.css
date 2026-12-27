@@ -274,3 +274,18 @@ dialog.confirm p { margin: 0 0 16px; color: var(--muted); line-height: 1.5; }
 button, .chip, .cat-option { touch-action: manipulation; }   /* no double-tap-zoom delay */
 .qty button { transition: transform .06s ease; }
 .qty button:active { transform: scale(.9); }
+
+/* ---------- v16: Undo in messages, shopping list, sync status ---------- */
+.toast.has-action { display: flex; align-items: center; gap: 14px; padding: 6px 8px 6px 16px; }
+.toast.has-action.show { pointer-events: auto; }
+.toast-action {
+  border: 0; background: transparent; padding: 8px 10px; border-radius: 8px;
+  font-weight: 700; color: #9fe0cc; flex: none;
+}
+@media (prefers-color-scheme: dark) { .toast-action { color: #1f5c4c; } }
+.share-bar {
+  display: flex; align-items: center; gap: 12px; margin: 0 0 12px; padding: 10px 12px;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.share-bar span { flex: 1; font-size: 14px; color: var(--muted); }
+.sync.warn { color: var(--warn-ink); }

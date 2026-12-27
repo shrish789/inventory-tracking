@@ -50,7 +50,7 @@ const FLAT_SORTS = ['low', 'recent'];   // these show one list across categories
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const STORE = {
   cfg: 'inv.cfg', items: 'inv.items', synced: 'inv.synced',
-  catOrder: 'inv.catorder', view: 'inv.view',
+  catOrder: 'inv.catorder', view: 'inv.view', outbox: 'inv.outbox',
 };
 
 let cfg = readJSON(STORE.cfg, {}) || {};
@@ -65,12 +65,7 @@ const view = {
   // choices (before v2) are reset so everyone gets the new default once.
   sort: (savedView.v === 2 && SORTS_LIST.includes(savedView.sort)) ? savedView.sort : 'qty-asc',
 };
-const pending = {};   // id -> { delta, timer } : quantity taps not yet sent
-const inflight = {};  // id -> true while an adjust request for it is on its way
-const savingIds = new Set();  // items with a save / hide / delete still on its way
-let savingCount = 0;          // how many background saves are running (shows "Saving…")
 let editingId = null;
-let loading = false;
 let arranging = false;
 let selecting = false;          // press-and-hold selection mode
 const selected = new Set();     // ids picked in selection mode
@@ -155,13 +150,24 @@ const SORTS = {
 };
 
 let toastTimer;
-function toast(msg, isError = false) {
+/** Short message at the bottom. action (optional): { label, run } adds a button such as Undo. */
+function toast(msg, isError = false, action = null) {
   const el = $('#toast');
   (document.querySelector('dialog[open]') || document.body).appendChild(el); // stay above modals
-  el.textContent = msg;
-  el.className = 'toast show' + (isError ? ' error' : '');
+  el.textContent = '';
+  const text = document.createElement('span');
+  text.textContent = msg;
+  el.appendChild(text);
+  if (action) {
+    const btn = document.createElement('button');
+    btn.className = 'toast-action';
+    btn.textContent = action.label;
+    btn.onclick = () => { el.classList.remove('show'); clearTimeout(toastTimer); action.run(); };
+    el.appendChild(btn);
+  }
+  el.className = 'toast show' + (isError ? ' error' : '') + (action ? ' has-action' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), isError ? 4000 : 2000);
+  toastTimer = setTimeout(() => el.classList.remove('show'), action ? 6000 : isError ? 4000 : 2000);
 }
 
 
@@ -178,9 +184,15 @@ async function api(action, data = {}) {
       body: JSON.stringify({ key: cfg.apiKey, who: cfg.who, action, ...data }),
     });
   } catch {
-    throw new Error(navigator.onLine ? 'Could not reach the server' : 'You are offline');
+    const err = new Error(navigator.onLine ? 'Could not reach Google' : 'You are offline');
+    err.offline = true;
+    throw err;
   }
-  if (!res.ok) throw new Error('Server error (' + res.status + ')');
+  if (!res.ok) {
+    const err = new Error('Google is not responding (' + res.status + ')');
+    err.offline = res.status >= 500;
+    throw err;
+  }
   let body;
   try { body = await res.json(); } catch { throw new Error('Unexpected response — check the API URL'); }
   if (!body.ok) {
@@ -191,120 +203,312 @@ async function api(action, data = {}) {
   return body;
 }
 
-const isTemp = id => String(id).startsWith('tmp-');   // new item not yet confirmed by the Sheet
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function waitForTaps(id) { while (inflight[id]) await sleep(100); }
-function startSaving() { savingCount++; renderSync(); }
-function doneSaving() { savingCount = Math.max(0, savingCount - 1); renderSync(); }
+function upsert(item) {
+  const idx = items.findIndex(i => i.id === item.id);
+  if (idx >= 0) items[idx] = item; else items.push(item);
+}
+
+const newId = prefix => prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 function nowStamp() {
   const d = new Date();
   const p2 = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 }
 
-function upsert(item) {
-  const idx = items.findIndex(i => i.id === item.id);
-  if (idx >= 0) items[idx] = item; else items.push(item);
+/* ---------- outbox: changes wait on this phone until the Sheet has them ----------
+ * Every change (+/-, save, hide, delete, reorder) is shown right away and added to the
+ * outbox, which is kept in localStorage. One sender sends the outbox to the Sheet in
+ * order, a batch at a time. With no signal the changes simply wait, and go out when
+ * the connection is back, even if the app was closed in between.
+ */
+
+const SEND_AFTER_MS = 700;      // +/- taps on an item are sent this long after the last tap
+const RESORT_AFTER_MS = 3000;   // re-sort the list this long after the last tap
+const BATCH_MAX = 25;
+let outbox = (readJSON(STORE.outbox, []) || []).filter(o => o && o.type && o.opId);
+let sending = false;            // a request is on its way
+let offline = false;            // the last request couldn't reach Google
+let syncError = '';             // the last request was refused (e.g. wrong key)
+let wantList = false;           // fetch the latest list once the outbox is sent
+let listWaiters = [];
+let pumpTimer = null;
+let retryTimer = null;
+let retryDelay = 0;
+let lastTapAt = 0;
+let resortTimer = null;
+
+function saveOutbox() {
+  localStorage.setItem(STORE.outbox, JSON.stringify(outbox));
+  renderSync();
 }
 
+/** Item ids a change touches. */
+function opIds(op) {
+  if (op.type === 'save') return [op.item.id || op.tempId];
+  return op.ids || [op.id];
+}
+
+/** Applies one change to a list of items (on this phone only) and returns the list. */
+function applyOp(op, list) {
+  const at = id => list.findIndex(i => i.id === id);
+  switch (op.type) {
+    case 'adjust': {
+      const k = at(op.id);
+      if (k >= 0) list[k].quantity = Math.max(0, round(list[k].quantity + op.delta));
+      break;
+    }
+    case 'save': {
+      const id = op.item.id || op.tempId;
+      const k = at(id);
+      const stamp = { updated_at: op.stamp, updated_by: cfg.who };
+      if (k >= 0) list[k] = normalize({ ...list[k], ...op.item, ...stamp, id });
+      else if (!op.item.id) list.push(normalize({ ...op.item, ...stamp, id, hidden: false, sort_order: op.sortOrder }));
+      break;
+    }
+    case 'delete':
+      return list.filter(i => i.id !== op.id);
+    case 'undelete':
+      if (at(op.id) < 0) list.push(normalize(op.snapshot));
+      break;
+    case 'hide':
+      op.ids.forEach(id => { const k = at(id); if (k >= 0) list[k].hidden = op.hidden; });
+      break;
+    case 'reorder':
+      op.ids.forEach((id, n) => { const k = at(id); if (k >= 0) list[k].sort_order = n + 1; });
+      break;
+  }
+  return list;
+}
+
+/** Shows a change right away and queues it for the Sheet. */
+function enqueue(op) {
+  op.opId = newId('op-');
+  op.at = Date.now();
+  if (op.type === 'adjust') {
+    // Taps on the same item merge into one change until it is sent.
+    const last = [...outbox].reverse().find(o => opIds(o).includes(op.id));
+    if (last && last.type === 'adjust' && !last.batch) {
+      items = applyOp(op, items);
+      last.delta = round(last.delta + op.delta);
+      last.at = op.at;
+      persist();
+      saveOutbox();
+      schedulePump();
+      return last;
+    }
+  }
+  items = applyOp(op, items);
+  outbox.push(op);
+  persist();
+  saveOutbox();
+  schedulePump();
+  return op;
+}
+
+/** Changes to send now: unsent ones in order, skipping +/- still being tapped. */
+function pickBatch() {
+  outbox = outbox.filter(o => !(o.type === 'adjust' && !o.batch && o.delta === 0));
+  const resend = outbox.filter(o => o.batch);
+  if (resend.length) return { ops: resend, wait: 0 };   // never got the answer: send the same batch again
+  const blocked = new Set();
+  const ops = [];
+  let wait = Infinity;
+  for (const o of outbox) {
+    const ids = opIds(o);
+    const ripeIn = o.type === 'adjust' ? o.at + SEND_AFTER_MS - Date.now() : 0;
+    if (ripeIn > 0 || ops.length >= BATCH_MAX || ids.some(id => blocked.has(id))) {
+      ids.forEach(id => blocked.add(id));   // keep later changes to the same item in order
+      if (ripeIn > 0) wait = Math.min(wait, ripeIn);
+      continue;
+    }
+    ops.push(o);
+  }
+  return { ops, wait };
+}
+
+function schedulePump(delay = 0) {
+  if (retryTimer) return;   // waiting to retry after a failure
+  clearTimeout(pumpTimer);
+  pumpTimer = setTimeout(pump, delay);
+}
+
+/** Try again now (back online, app reopened, refresh tapped). */
+function retryNow() {
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  retryDelay = 0;
+  schedulePump();
+}
+
+async function pump() {
+  clearTimeout(pumpTimer);
+  if (sending || !cfg.apiUrl) return;
+  const { ops, wait } = pickBatch();
+  if (!ops.length && !wantList) {
+    if (wait < Infinity) schedulePump(wait);
+    return;
+  }
+  sending = true;
+  renderSync();
+  try {
+    if (ops.length) await sendBatch(ops);
+    else await loadList();
+    offline = false;
+    syncError = '';
+    retryDelay = 0;
+  } catch (err) {
+    offline = !!err.offline;
+    if (ops.length) {
+      // Keep the changes and try again later.
+      if (!offline && err.message !== syncError) toast('Changes not saved yet: ' + err.message, true);
+      syncError = offline ? '' : err.message;
+      retryDelay = Math.min(60000, retryDelay ? retryDelay * 2 : 3000);
+      retryTimer = setTimeout(() => { retryTimer = null; schedulePump(); }, retryDelay);
+    }
+  } finally {
+    sending = false;
+    renderSync();
+  }
+  if (outbox.length || wantList) schedulePump();
+}
+
+async function sendBatch(ops) {
+  let batchId = ops[0].batch;
+  if (!batchId) {
+    batchId = newId('b-');
+    ops.forEach(o => { o.batch = batchId; });
+    saveOutbox();
+  }
+  const wire = ops.map(({ type, id, delta, item, tempId, ids, hidden, categoryOrder }) =>
+    ({ type, id, delta, item, tempId, ids, hidden, categoryOrder }));
+  const body = await api('batch', { batchId, ops: wire });
+
+  // The Sheet has these now (or refused them): take them out of the outbox.
+  const done = new Set(ops.map(o => o.opId));
+  outbox = outbox.filter(o => !done.has(o.opId));
+  // New items: use the Sheet's id instead of the temporary one everywhere.
+  Object.entries(body.ids || {}).forEach(([tmp, real]) => renameId(tmp, real));
+
+  const touched = new Set();
+  let failed = 0;
+  (body.results || []).forEach((r, n) => {
+    if (!r.ok) {
+      if (!failed++) reportFailure(ops[n], r.error);
+      return;
+    }
+    [r.item, ...(r.items || [])].filter(Boolean).forEach(it => { rebase(it); touched.add(String(it.id)); });
+  });
+  persist();
+  saveOutbox();
+  localStorage.setItem(STORE.synced, String(Date.now()));
+  if (failed) wantList = true;   // fetch the Sheet's version of what didn't go through
+  touched.forEach(id => updateQty(items.find(i => i.id === id)));
+  scheduleResort();
+}
+
+/** Takes the Sheet's copy of an item, plus any of our changes still waiting to be sent. */
+function rebase(raw) {
+  const fresh = normalize(raw);
+  let list = [fresh];
+  outbox.forEach(o => { if (opIds(o).includes(fresh.id)) list = applyOp(o, list); });
+  const k = items.findIndex(i => i.id === fresh.id);
+  if (!list.length) { if (k >= 0) items.splice(k, 1); return; }
+  if (k >= 0) items[k] = list[0]; else items.push(list[0]);
+}
+
+function renameId(tmp, real) {
+  items.forEach(i => { if (i.id === tmp) i.id = real; });
+  const swap = id => (id === tmp ? real : id);
+  outbox.forEach(o => {
+    if (o.id) o.id = swap(o.id);
+    if (o.ids) o.ids = o.ids.map(swap);
+    if (o.item && o.item.id) o.item.id = swap(o.item.id);
+  });
+  if (editingId === tmp) editingId = real;
+  if (selected.delete(tmp)) selected.add(real);
+  shownIds = shownIds.map(swap);
+  const li = $(`#list .item[data-id="${CSS.escape(tmp)}"]`);
+  if (li) li.dataset.id = real;
+}
+
+function reportFailure(op, error) {
+  const name = op.type === 'save' ? op.item.name : op.label;
+  toast(`Couldn't save the change to ${name ? '"' + name + '"' : 'your items'}: ${error}`, true);
+  // A form that didn't save: open it again with what was typed.
+  if (op.type === 'save' && !document.querySelector('dialog[open]')) {
+    const id = op.item.id;
+    openItem(id ? items.find(i => i.id === id) || null : null, op.item);
+  }
+}
+
+/** The Sheet's list, with our unsent changes applied on top. */
 function applyList(body) {
   if (Array.isArray(body.categoryOrder)) saveCategoryOrder(body.categoryOrder);
-  const local = new Map(items.map(i => [i.id, i]));
-  items = body.items.map(normalize)
-    // Deleted here but the Sheet doesn't know yet: keep it gone.
-    .filter(i => !(savingIds.has(i.id) && !local.has(i.id)))
-    .map(i => {
-      if (savingIds.has(i.id) && local.has(i.id)) return local.get(i.id);   // edit still being saved
-      // While taps for an item are waiting or being sent, the number on screen is the truth.
-      if ((pending[i.id] || inflight[i.id]) && local.has(i.id)) return { ...i, quantity: local.get(i.id).quantity };
-      return i;
-    })
-    // New items still being saved.
-    .concat([...local.values()].filter(i => isTemp(i.id)));
+  let list = body.items.map(normalize);
+  outbox.forEach(o => {
+    list = applyOp(o, list);
+    if (o.type === 'reorder' && o.categoryOrder) saveCategoryOrder(o.categoryOrder);
+  });
+  items = list;
   persist();
   localStorage.setItem(STORE.synced, String(Date.now()));
 }
 
-async function refresh(silent = false) {
-  if (!cfg.apiUrl || loading || arranging) return;
-  loading = true;
-  $('#btn-refresh').classList.add('spin');
+async function loadList() {
+  wantList = false;
+  const waiters = listWaiters;
+  listWaiters = [];
   try {
     applyList(await api('list'));
-    render();
+    if (!arranging) render();
+    waiters.forEach(w => w.resolve());
   } catch (err) {
-    if (!silent) toast(err.message, true);
-  } finally {
-    loading = false;
-    $('#btn-refresh').classList.remove('spin');
-    renderSync();
+    waiters.forEach(w => w.reject(err));
+    throw err;
   }
 }
 
-/* ---------- quantity +/- (batched, optimistic) ----------
- * Taps change the number on screen immediately. They are sent to the Sheet in batches,
- * and only ONE request per item is ever on its way at a time: taps made meanwhile wait
- * and go in the next request. That keeps the number from jumping back and forth.
- */
+/** Fetches the latest list (after sending any waiting changes). */
+function requestList() {
+  if (!cfg.apiUrl) return Promise.resolve();
+  wantList = true;
+  const p = new Promise((resolve, reject) => listWaiters.push({ resolve, reject }));
+  retryNow();
+  return p;
+}
 
-const SEND_AFTER_MS = 700;     // send a batch this long after the last tap
-const RESORT_AFTER_MS = 3000;  // re-sort the list this long after everything settles
-let lastTapAt = 0;
-let resortTimer = null;
+function refresh(silent = false) {
+  if (!cfg.apiUrl || arranging) return;
+  $('#btn-refresh').classList.add('spin');
+  requestList()
+    .catch(err => {
+      if (silent) return;
+      toast(err.offline ? 'You’re offline. Your changes are kept on this phone and will sync later.' : err.message, true);
+    })
+    .finally(() => { if (!listWaiters.length) $('#btn-refresh').classList.remove('spin'); });
+}
+
+/** Send +/- taps right away (the app is being closed or switched away). */
+function flushAll() {
+  outbox.forEach(o => { if (o.type === 'adjust' && !o.batch) o.at = 0; });
+  saveOutbox();
+  schedulePump();
+}
+
+/* ---------- quantity +/- ---------- */
 
 function bump(id, delta) {
   const item = items.find(i => i.id === id);
-  if (!item) return;
-  if (isTemp(id)) { toast('Still saving this item — one moment'); return; }
-  const next = round(Number(item.quantity) + delta);
-  if (next < 0) return;
-  item.quantity = next;
-  persist();
-  updateQty(item);
+  if (!item || round(Number(item.quantity) + delta) < 0) return;
   lastTapAt = Date.now();
-
-  const p = pending[id] || (pending[id] = { delta: 0, timer: null });
-  p.delta = round(p.delta + delta);
-  clearTimeout(p.timer);
-  p.timer = setTimeout(() => { p.timer = null; flush(id); }, SEND_AFTER_MS);
-  scheduleResort();
-}
-
-async function flush(id) {
-  const p = pending[id];
-  if (!p) return;
-  if (inflight[id] || savingIds.has(id)) {   // something for this item is still on its way: send right after it
-    clearTimeout(p.timer);
-    p.timer = null;
-    return;
-  }
-  clearTimeout(p.timer);
-  delete pending[id];
-  if (p.delta === 0) { scheduleResort(); return; }
-
-  inflight[id] = true;
-  try {
-    const { item } = await api('adjust', { id, delta: p.delta });
-    // The reply has every tap up to this request; add taps made since then.
-    const waiting = pending[id]?.delta || 0;
-    upsert(normalize({ ...item, quantity: round(item.quantity + waiting) }));
-  } catch (err) {
-    const item = items.find(i => i.id === id);
-    if (item) item.quantity = Math.max(0, round(item.quantity - p.delta));
-    toast('Not saved: ' + err.message, true);
-  } finally {
-    delete inflight[id];
-  }
-  persist();
-  const item = items.find(i => i.id === id);
-  if (item) updateQty(item);
-  // Taps that arrived while we were waiting and whose timer already ran: send them now.
-  if (pending[id] && !pending[id].timer) flush(id);
+  enqueue({ type: 'adjust', id, delta, label: item.name });
+  updateQty(items.find(i => i.id === id));
   scheduleResort();
 }
 
 /** Updates one row's number and Low badge in place (no redraw, no re-sort). */
 function updateQty(item) {
+  if (!item) return;
   const li = $(`#list .item[data-id="${CSS.escape(item.id)}"]`);
   if (!li || arranging) return;
   const val = li.querySelector('.qty-val');
@@ -318,45 +522,90 @@ function updateQty(item) {
   $('#count-low').textContent = visible.filter(isLow).length || '';
 }
 
-/** Re-sorts only once nothing is being tapped or sent. */
+/** Re-sorts only once you've stopped tapping for a moment. */
 function scheduleResort() {
   clearTimeout(resortTimer);
   resortTimer = setTimeout(() => {
-    const busy = Object.keys(pending).length || Object.keys(inflight).length ||
-      Date.now() - lastTapAt < RESORT_AFTER_MS - 50;
-    if (busy) { scheduleResort(); return; }
+    if (Date.now() - lastTapAt < RESORT_AFTER_MS - 50) { scheduleResort(); return; }
     if (!selecting && !arranging) render();
   }, RESORT_AFTER_MS);
 }
-const flushAll = () => Object.keys(pending).forEach(flush);
 
-/* ---------- hide / unhide ---------- */
+/* ---------- hide / unhide / delete, with Undo ---------- */
 
-/** Hides/unhides right away on screen; saves in the background and undoes it if that fails. */
-async function setHidden(id, hidden) {
-  const item = items.find(i => i.id === id);
-  if (!item) return false;
-  if (isTemp(id)) { toast('Still saving this item — one moment'); return false; }
-  item.hidden = hidden;
-  persist();
+function setHidden(ids, hidden) {
+  ids = ids.filter(id => items.some(i => i.id === id && i.hidden !== hidden));
+  if (!ids.length) return;
+  const names = ids.map(id => items.find(i => i.id === id).name);
+  const op = enqueue({ type: 'hide', ids, hidden, label: names.join(', ') });
   if (!arranging) render();
-  toast(hidden ? `"${item.name}" hidden` : `"${item.name}" is back on the home screen`);
-  savingIds.add(id);
-  startSaving();
-  try {
-    await api('setHidden', { id, hidden });
-    return true;
-  } catch (err) {
-    const cur = items.find(i => i.id === id);
-    if (cur) cur.hidden = !hidden;
+  const what = ids.length === 1 ? `"${names[0]}"` : `${ids.length} items`;
+  toast(hidden ? `${what} hidden` : `${what} back on the home screen`, false, { label: 'Undo', run: () => undo(op) });
+}
+
+function removeItem(item) {
+  const op = enqueue({ type: 'delete', id: item.id, label: item.name, snapshot: { ...item } });
+  render();
+  toast(`"${item.name}" deleted`, false, { label: 'Undo', run: () => undo(op) });
+}
+
+function undo(op) {
+  const k = outbox.indexOf(op);
+  if (k >= 0 && !op.batch) {
+    // Not sent yet: just forget it.
+    outbox.splice(k, 1);
+    if (op.type === 'delete') items = applyOp({ type: 'undelete', id: op.id, snapshot: op.snapshot }, items);
+    else items = applyOp({ ...op, hidden: !op.hidden }, items);
     persist();
-    if (!arranging) render();
-    toast(`Couldn't ${hidden ? 'hide' : 'unhide'} "${item.name}": ${err.message}`, true);
-    return false;
-  } finally {
-    savingIds.delete(id);
-    doneSaving();
+    saveOutbox();
+  } else if (op.type === 'delete') {
+    enqueue({ type: 'undelete', id: op.id, snapshot: op.snapshot, label: op.label });
+  } else {
+    enqueue({ type: 'hide', ids: op.ids, hidden: !op.hidden, label: op.label });
   }
+  if (!arranging) render(); else renderArrange();
+  toast('Undone');
+}
+
+/* ---------- shopping list ---------- */
+
+function shoppingText(list) {
+  const date = new Date().toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const lines = [`Shopping list · ${date}`];
+  groupByCategory(list).forEach(([cat, rows]) => {
+    lines.push('', `*${cat || 'Other'}*`);
+    rows.sort(byName).forEach(i => {
+      const u = i.unit ? ' ' + i.unit : '';
+      lines.push(`• ${i.name} — have ${i.quantity}${u}, keep at least ${i.min_qty}${u}`);
+    });
+  });
+  return lines.join('\n');
+}
+
+async function shareList() {
+  const list = items.filter(i => shownIds.includes(i.id));
+  if (!list.length) return;
+  const text = shoppingText(list);
+  if (navigator.share) {
+    try { await navigator.share({ text }); return; } catch (err) {
+      if (err && err.name === 'AbortError') return;   // closed the share sheet
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (!ok) { toast('Couldn’t copy the list on this phone', true); return; }
+  }
+  toast('Shopping list copied — paste it in WhatsApp or Notes');
 }
 
 /* ---------- rendering ---------- */
@@ -371,10 +620,17 @@ function fillSelect(sel, values, current, placeholder) {
 
 function renderSync() {
   const t = Number(localStorage.getItem(STORE.synced));
-  $('#sync').textContent = !cfg.apiUrl ? 'Not connected'
-    : savingCount ? 'Saving…'
+  const n = outbox.length;
+  const changes = `${n} change${n === 1 ? '' : 's'}`;
+  const el = $('#sync');
+  el.textContent = !cfg.apiUrl ? 'Not connected'
+    : n && offline ? `Offline · ${changes} waiting to sync`
+    : n && syncError ? `${changes} not saved yet · tap ↻ to retry`
+    : n ? 'Saving…'
+    : offline ? 'Offline · showing the copy on this phone'
     : t ? 'Synced ' + new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : '';
+  el.classList.toggle('warn', !!(cfg.apiUrl && (offline || syncError)));
 }
 
 function itemHTML(i, showCategory) {
@@ -471,18 +727,22 @@ function render() {
       !cfg.apiUrl ? 'Open Settings (⚙) to connect your Google Sheet.'
       : view.tab === 'hidden' && !base.length ? 'No hidden items. Use “Arrange &amp; hide” to hide items you don’t need.'
       : !items.length ? 'No items yet. Tap + to add your first one, or<br><br><button class="btn primary" data-act="starter">Add starter items</button>'
+      : view.tab === 'low' && !base.length ? 'Nothing is running low. Turn on “Low-stock alert” for an item and it will show up here when it runs low.'
       : view.cats.size || view.q ? 'Nothing matches your search or category filter.<br><br><button class="btn" data-act="clear-filters">Clear filters</button>'
       : 'Nothing here.'}</p>`;
     return;
   }
 
   const sort = SORTS[view.sort] || SORTS['qty-asc'];
+  const shareBar = view.tab === 'low' && !selecting
+    ? `<div class="share-bar"><span>${list.length} item${list.length === 1 ? '' : 's'} to buy</span>
+        <button class="btn primary small-btn" data-act="share">Share shopping list</button></div>` : '';
   if (!FLAT_SORTS.includes(view.sort)) {   // grouped by category, sorted inside each group
-    $('#list').innerHTML = groupByCategory(list).map(([cat, rows]) =>
+    $('#list').innerHTML = shareBar + groupByCategory(list).map(([cat, rows]) =>
       `<section class="group"><h3>${esc(cat || 'Uncategorized')}</h3><ul>${rows.sort(sort).map(i => itemHTML(i, false)).join('')}</ul></section>`
     ).join('');
   } else {
-    $('#list').innerHTML = `<section class="group"><ul>${list.sort(sort).map(i => itemHTML(i, true)).join('')}</ul></section>`;
+    $('#list').innerHTML = shareBar + `<section class="group"><ul>${list.sort(sort).map(i => itemHTML(i, true)).join('')}</ul></section>`;
   }
 }
 
@@ -535,7 +795,7 @@ function startArrange() {
   render();
 }
 
-async function finishArrange() {
+function finishArrange() {
   const shownCats = $$('#list .group').map(s => s.dataset.cat).filter(Boolean);
   const ids = $$('#list .item[data-id]').map(li => li.dataset.id);
   sortables.forEach(s => s.destroy());
@@ -549,16 +809,11 @@ async function finishArrange() {
       if (it) it.sort_order = idx + 1;
     });
     saveCategoryOrder(newCatOrder);
-    persist();
+    enqueue({ type: 'reorder', ids, categoryOrder: newCatOrder });
     view.sort = 'custom';
     saveView();
     render();
-    try {
-      await api('reorder', { ids, categoryOrder: newCatOrder });
-      toast('Order saved');
-    } catch (err) {
-      toast('Order not saved: ' + err.message, true);
-    }
+    toast('Order saved');
   } else {
     render();
   }
@@ -573,7 +828,6 @@ function setAlertUI(on) {
 }
 
 function openItem(item = null, draft = null) {
-  if (item && isTemp(item.id)) { toast('Still saving this item — one moment'); return; }
   const form = $('#form-item');
   form.reset();
   editingId = item ? item.id : null;
@@ -608,7 +862,7 @@ function openItem(item = null, draft = null) {
   // Don't focus a text field here: that pops up the phone keyboard before you tap anything.
 }
 
-async function saveItem(e) {
+function saveItem(e) {
   e.preventDefault();
   const form = e.target;
   const data = {
@@ -623,108 +877,32 @@ async function saveItem(e) {
   if (!data.category) { toast('Please choose a category', true); form.elements.category.focus(); return; }
 
   const id = editingId;
-  const old = id ? items.find(i => i.id === id) : null;
-  if (id && !old) { $('#dlg-item').close(); toast('This item was removed', true); return; }
+  if (id && !items.some(i => i.id === id)) { $('#dlg-item').close(); toast('This item was removed', true); return; }
 
-  // Unsent +/- taps are replaced by the quantity in the form.
-  const droppedDelta = (id && pending[id]?.delta) || 0;
-  if (id && pending[id]) { clearTimeout(pending[id].timer); delete pending[id]; }
-
-  // 1. Show the change right away.
-  const maxOrder = Math.max(0, ...items.map(i => Number(i.sort_order) || 0));
-  const localItem = normalize({
-    ...(old || { hidden: false, sort_order: maxOrder + 1 }),
-    ...data,
-    id: id || 'tmp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-    updated_at: nowStamp(),
-    updated_by: cfg.who,
-  });
-  upsert(localItem);
-  persist();
-  render();
+  // Shown right away; the outbox sends it to the Sheet (now, or when back online).
   $('#dlg-item').close();
+  if (id) {
+    enqueue({ type: 'save', item: { ...data, id }, stamp: nowStamp() });
+  } else {
+    const maxOrder = Math.max(0, ...items.map(i => Number(i.sort_order) || 0));
+    enqueue({ type: 'save', item: { ...data, id: '' }, tempId: newId('tmp-'), sortOrder: maxOrder + 1, stamp: nowStamp() });
+  }
+  render();
   toast(id ? 'Saved' : 'Added');
-
-  // 2. Save in the background.
-  const key = id || localItem.id;
-  savingIds.add(key);
-  startSaving();
-  try {
-    if (id) await waitForTaps(id);   // let a +/- update already on its way land first
-    const { item } = await api('save', { item: { ...data, id: id || '' } });
-    const saved = normalize(item);
-    if (id) {
-      const waiting = pending[id]?.delta || 0;
-      upsert({ ...saved, hidden: items.find(i => i.id === id)?.hidden ?? saved.hidden, quantity: round(saved.quantity + waiting) });
-      updateQty(items.find(i => i.id === id));
-    } else {
-      // Swap the temporary item for the real one, keeping its place on screen.
-      const idx = items.findIndex(i => i.id === localItem.id);
-      if (idx >= 0) items[idx] = saved; else items.push(saved);
-      const li = $(`#list .item[data-id="${CSS.escape(localItem.id)}"]`);
-      if (li) li.dataset.id = saved.id;
-    }
-    persist();
-  } catch (err) {
-    // 3. It failed: undo, and reopen the form with what was typed.
-    if (id) {
-      upsert(old);
-      if (droppedDelta) pending[id] = { delta: droppedDelta, timer: null };
-    } else {
-      items = items.filter(i => i.id !== localItem.id);
-    }
-    persist();
-    render();
-    toast(`Couldn't save "${data.name}": ${err.message}`, true);
-    if (!document.querySelector('dialog[open]')) openItem(id ? items.find(i => i.id === id) : null, data);
-  } finally {
-    savingIds.delete(key);
-    doneSaving();
-    if (id && pending[id] && !pending[id].timer) flush(id);
-  }
 }
 
-async function deleteItem() {
-  const item = items.find(i => i.id === editingId);
-  if (!item) return;
-  const ok = await askConfirm({
-    title: `Delete "${item.name}"?`,
-    message: 'It will be removed from your list. If you might need it again later, use Hide instead.',
-    okLabel: 'Delete',
-    danger: true,
-  });
-  if (!ok) return;
-
-  // Remove it right away; delete in the background and put it back if that fails.
-  $('#dlg-item').close();
-  const id = item.id;
-  const idx = items.findIndex(i => i.id === id);
-  if (pending[id]) { clearTimeout(pending[id].timer); delete pending[id]; }
-  items = items.filter(i => i.id !== id);
-  persist();
-  render();
-  toast('Deleted');
-  savingIds.add(id);
-  startSaving();
-  try {
-    await waitForTaps(id);
-    await api('delete', { id });
-  } catch (err) {
-    items.splice(Math.min(idx, items.length), 0, item);
-    persist();
-    render();
-    toast(`Couldn't delete "${item.name}": ${err.message}`, true);
-  } finally {
-    savingIds.delete(id);
-    doneSaving();
-  }
-}
-
-async function toggleHideFromForm() {
+function deleteItem() {
   const item = items.find(i => i.id === editingId);
   if (!item) return;
   $('#dlg-item').close();
-  setHidden(item.id, !item.hidden);
+  removeItem(item);
+}
+
+function toggleHideFromForm() {
+  const item = items.find(i => i.id === editingId);
+  if (!item) return;
+  $('#dlg-item').close();
+  setHidden([item.id], !item.hidden);
 }
 
 /* ---------- confirmation dialog (instead of the browser's pop-up) ---------- */
@@ -814,10 +992,12 @@ async function saveSettings(e) {
   if (changedBackend) {
     items = [];
     persist();
+    outbox = [];   // changes meant for the old Sheet
+    saveOutbox();
     localStorage.removeItem(STORE.synced);
   }
   try {
-    applyList(await api('list'));
+    await requestList();
     $('#dlg-settings').close();
     toast(`Connected — ${items.length} item${items.length === 1 ? '' : 's'}`);
   } catch (err) {
@@ -829,7 +1009,7 @@ async function saveSettings(e) {
 
 /* ---------- events ---------- */
 
-$('#list').addEventListener('click', async e => {
+$('#list').addEventListener('click', e => {
   if (suppressClick) { suppressClick = false; e.preventDefault(); return; }  // click that ended a long-press
   if (selecting) {
     const li = e.target.closest('.item[data-id]');
@@ -839,6 +1019,7 @@ $('#list').addEventListener('click', async e => {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   if (btn.dataset.act === 'starter') { addStarterItems(); return; }
+  if (btn.dataset.act === 'share') { shareList(); return; }
   if (btn.dataset.act === 'clear-filters') {
     view.cats.clear(); view.q = ''; $('#search').value = ''; saveView(); render(); return;
   }
@@ -848,14 +1029,8 @@ $('#list').addEventListener('click', async e => {
   if (act === 'inc') bump(id, 1);
   else if (act === 'dec') bump(id, -1);
   else if (act === 'edit') openItem(items.find(i => i.id === id));
-  else if (act === 'unhide') setHidden(id, false);
-  else if (act === 'hide') {
-    // In arrange mode: remove the row right away, put it back if saving fails.
-    const parent = li.parentNode;
-    const next = li.nextSibling;
-    li.remove();
-    if (!(await setHidden(id, true))) parent.insertBefore(li, next);
-  }
+  else if (act === 'unhide') setHidden([id], false);
+  else if (act === 'hide') { li.remove(); setHidden([id], true); }   // arrange mode
 });
 
 $('#search').addEventListener('input', e => { view.q = e.target.value; render(); });
@@ -897,7 +1072,6 @@ window.addEventListener('scroll', cancelHold, { passive: true });
 $('#list').addEventListener('contextmenu', e => { if (e.target.closest('.item')) e.preventDefault(); });
 
 function toggleSelect(id) {
-  if (isTemp(id)) { toast('Still saving this item — one moment'); return; }
   if (selected.has(id)) selected.delete(id); else selected.add(id);
   if (!selected.size) selecting = false;
   render();
@@ -907,37 +1081,12 @@ function exitSelect() {
   selected.clear();
 }
 
-async function applySelection() {
+function applySelection() {
   const hide = view.tab !== 'hidden';
-  const ids = [...selected].filter(id => !isTemp(id));
+  const ids = [...selected];
   exitSelect();
-  if (!ids.length) { render(); return; }
-  const before = new Map(ids.map(id => [id, items.find(i => i.id === id)?.hidden]));
-
-  // Show it right away; save in the background and undo if that fails.
-  ids.forEach(id => { const it = items.find(i => i.id === id); if (it) it.hidden = hide; });
-  persist();
+  setHidden(ids, hide);
   render();
-  toast(`${ids.length} item${ids.length === 1 ? '' : 's'} ${hide ? 'hidden' : 'back on the home screen'}`);
-  ids.forEach(id => savingIds.add(id));
-  startSaving();
-  try {
-    try {
-      await api('setHiddenMany', { ids, hidden: hide });
-    } catch (err) {
-      if (!/out of date/.test(err.message)) throw err;
-      // Older Apps Script without bulk support: one request per item.
-      for (const id of ids) await api('setHidden', { id, hidden: hide });
-    }
-  } catch (err) {
-    ids.forEach(id => { const it = items.find(i => i.id === id); if (it) it.hidden = before.get(id); });
-    persist();
-    render();
-    toast(`Couldn't ${hide ? 'hide' : 'unhide'} ${ids.length === 1 ? 'the item' : 'the items'}: ${err.message}`, true);
-  } finally {
-    ids.forEach(id => savingIds.delete(id));
-    doneSaving();
-  }
 }
 
 $('#sel-cancel').addEventListener('click', () => { exitSelect(); render(); });
@@ -991,7 +1140,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushAll();
   else refresh(true);
 });
-window.addEventListener('online', () => refresh(true));
+window.addEventListener('online', () => { offline = false; refresh(true); });
+window.addEventListener('offline', () => { offline = true; renderSync(); });
 
 /* ---------- start ---------- */
 
@@ -1006,4 +1156,4 @@ try {
 render();
 renderSync();
 if (!cfg.apiUrl) openSettings();
-else refresh(true);
+else refresh(true);   // also sends any changes left from last time

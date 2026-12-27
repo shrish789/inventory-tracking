@@ -120,6 +120,10 @@ function handle(req) {
         return json({ ok: true });
       case 'addMany':
         return json({ ok: true, items: withLock(() => addMany(req.items || [], who)) });
+      case 'undelete':
+        return json({ ok: true, item: withLock(() => undeleteItem(String(req.id), who)) });
+      case 'batch':
+        return json(withLock(() => runBatch(req.ops || [], req.batchId, who)));
       default:
         return json({ ok: false, error: 'Unknown action' });
     }
@@ -320,6 +324,81 @@ function deleteItem(id, who) {
   sh.getRange(r, cols.updated_at).setValue(new Date());
   sh.getRange(r, cols.updated_by).setValue(who);
   logHistory(who, 'delete', name, '');
+}
+
+/** Brings back a deleted item (used by "Undo" in the app). */
+function undeleteItem(id, who) {
+  const sh = itemsSheet();
+  const { cols, width } = columns(sh);
+  const live = findRow(sh, cols, id);
+  if (live > 0) return rowToItem(sh.getRange(live, 1, 1, width).getValues()[0], cols); // already back
+  const last = sh.getLastRow();
+  if (last < 2) throw new Error('Item not found');
+  const ids = sh.getRange(2, cols.id, last - 1, 1).getValues();
+  let r = -1;
+  for (let i = ids.length - 1; i >= 0; i--) {
+    if (String(ids[i][0]) === id) { r = i + 2; break; }
+  }
+  if (r < 0) throw new Error('Item not found');
+  const now = new Date();
+  sh.getRange(r, cols.is_deleted).setValue('');
+  sh.getRange(r, cols.updated_at).setValue(now);
+  sh.getRange(r, cols.updated_by).setValue(who);
+  const row = sh.getRange(r, 1, 1, width).getValues()[0];
+  const item = rowToItem(row, cols);
+  logHistory(who, 'restore', item.name, '');
+  return item;
+}
+
+/**
+ * Applies a list of changes from the app, in order, and returns one result per change.
+ * The app keeps changes on the phone until it gets this answer, so it can work with a
+ * weak signal. If the answer is lost and the app sends the same batch again, the saved
+ * answer is returned instead of applying the changes twice.
+ * New items arrive with a temporary id (tempId); later changes in the batch may use it.
+ */
+function runBatch(ops, batchId, who) {
+  const cache = CacheService.getScriptCache();
+  const key = batchId ? 'batch:' + String(batchId).slice(0, 200) : '';
+  if (key) {
+    const seen = cache.get(key);
+    if (seen) return JSON.parse(seen);
+  }
+  const ids = {};   // temporary id from the app -> id in the sheet
+  const real = id => ids[String(id)] || String(id);
+  const results = ops.slice(0, 100).map(op => {
+    try {
+      switch (op.type) {
+        case 'save': {
+          const item = Object.assign({}, op.item, { id: op.item && op.item.id ? real(op.item.id) : '' });
+          const saved = saveItem(item, who);
+          if (op.tempId) ids[String(op.tempId)] = saved.id;
+          return { ok: true, item: saved };
+        }
+        case 'adjust':
+          return { ok: true, item: adjustItem(real(op.id), Number(op.delta), who) };
+        case 'delete':
+          deleteItem(real(op.id), who);
+          return { ok: true };
+        case 'undelete':
+          return { ok: true, item: undeleteItem(real(op.id), who) };
+        case 'hide':
+          return { ok: true, items: setHiddenMany((op.ids || []).map(real), !!op.hidden, who) };
+        case 'reorder':
+          reorder((op.ids || []).map(real), op.categoryOrder);
+          return { ok: true };
+        default:
+          return { ok: false, error: 'Unknown change' };
+      }
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  });
+  const out = { ok: true, results: results, ids: ids };
+  if (key) {
+    try { cache.put(key, JSON.stringify(out), 21600); } catch (err) { /* too big to keep: fine */ }
+  }
+  return out;
 }
 
 function setHidden(id, hidden, who) {

@@ -52,11 +52,18 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
 
 - **+ / −** on an item changes quantity instantly; quick taps are batched and synced.
   Both phones see changes when the app is reopened or ↻ is tapped.
+- **Works with a weak signal.** Every change shows at once and waits on the phone until Google has
+  it (the top line says e.g. "Offline · 3 changes waiting to sync"). Waiting changes are kept even
+  if you close the app, and are sent in order when the connection is back. A change is never
+  applied twice, even if the reply from Google got lost.
+- **Low stock → Share shopping list** sends the low items (grouped by category, respecting the
+  category filter) to WhatsApp, Notes, etc. Where sharing isn't available, it copies the list.
 - Tap an item to edit its name, quantity, unit, **category (required)** and notes. Turn on
   **Low-stock alert** to choose a **Minimum quantity** — the item is flagged (and emailed, if the
   daily trigger is on) when the quantity goes below it.
 - Tabs: **All**, **Low stock**, **Hidden**. The **Categories** dropdown filters the list — tick several to
   combine them, **Show all** to clear.
+- **Delete** and **Hide** have no "Are you sure?" step: tap **Undo** in the message that appears.
 - **Delete** keeps the row in the Sheet with `is_deleted` = TRUE (who/when in `updated_by` /
   `updated_at`), so history is preserved; the app ignores those rows. To restore an item, clear its
   `is_deleted` cell. **Hide** is for items you may need again — they stay visible in the Hidden tab.
@@ -64,7 +71,7 @@ Alternatives: Netlify Drop / Cloudflare Pages — drag the `web` folder in.
   hides them all at once (**Unhide** in the Hidden tab). **Select all** picks everything listed.
 - **Sort**: inside each category, items are sorted by **quantity (low to high)** by default.
   Also: Quantity high to low, My order, A–Z, Low stock first, Recently updated. While you tap +/−,
-  rows stay put and re-sort about 3 seconds after you stop (once all changes are saved).
+  rows stay put and re-sort about 3 seconds after you stop.
 - **Arrange & hide**: drag ≡ to reorder items within a category, or whole categories; tap **Hide**
   to take an item off the home screen. Hidden items stay in the Sheet (`hidden` = TRUE) and can be
   brought back from the **Hidden** tab. Your order is shared by both phones.
